@@ -143,3 +143,18 @@
     [[ "$output" != *"1. 一键安装"* ]]
     [[ "$output" == *"下载失败"* ]]
 }
+
+# ───────────────────────── 门禁脚本自身（tools/run-tests.sh） ─────────────────────────
+
+@test "tools/run-tests.sh --help 退 0，且不把 shebang 当说明打出来" {
+    run bash tools/run-tests.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"本地门禁"* ]]
+    [[ "$output" != *"#!/usr/bin/env bash"* ]]
+}
+
+@test "tools/run-tests.sh 未知参数退 2，不静默跑全量" {
+    run bash tools/run-tests.sh --bogus-flag
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"未知参数"* ]]
+}

@@ -282,6 +282,19 @@ lib/verify/        # verify 侧 time/tuic 回环 204
 改 1 个端口/1 个协议只动 1 个 `lib/*.sh`。门禁：`python tools/check-lib-integrity.py`
 —— 禁止内联兜底回归、禁止重复定义 lib 的 `readonly` 常量、全量 `bash -n`。
 
+### 本地门禁（开发者 / AI agent）
+
+改完代码先跑一条命令，口径与 CI 一致（bats + shellcheck + lib 完整性）：
+
+```bash
+bash tools/run-tests.sh              # 全跑
+bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
+```
+
+> **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行 4/30（CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
+
+仓库级约定（高风险/禁改目录、提交与推送规则）见 [AGENTS.md](AGENTS.md)。
+
 ---
 
 ## Argo 临时隧道自动恢复
