@@ -6,7 +6,7 @@ vpnmax 是 sing-box VPS 一键部署套件：`lib/` 是唯一源码，入口脚�
 
 ### 门禁与快测
 
-一条命令跑完三道检查（与 CI 同口径）：
+一条命令跑完四道检查（与 CI 同口径）：
 
 ```bash
 bash tools/run-tests.sh              # bats + shellcheck + lib 完整性
@@ -24,6 +24,7 @@ bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
 | 单元/回归测试 | `bats tests/`（**Windows/MSYS 必须带 UTF-8 locale**，否则中文测试名被编坏、只跑 4/30；`tools/run-tests.sh` 已自动处理） |
 | 静态检查 | `shellcheck -x --severity=warning -f gcc ./*.sh lib/*.sh lib/verify/*.sh tools/*.sh`（忽略 SC1090/SC1091/SC2015，见 `.github/workflows/test.yml`） |
 | lib 完整性 | `python3 tools/check-lib-integrity.py`（R1-R7） |
+| 工作流自检 | `python3 tools/check-workflows.py`（YAML 重复 key / `run:` 块 `bash -n` / `uses:` 必须 40 位 SHA pin；需 PyYAML） |
 | 上游漂移 | `bash tools/check-upstream-drift.sh`（只报告，不自动升级） |
 
 CI 还额外跑 smoke job：四个入口脚本的 `--dry-run` 必须成功。本地改入口脚本后建议自查：

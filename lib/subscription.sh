@@ -199,8 +199,9 @@ show_nodes() {
 # 两者可能不同步（sbshare 超时/没跑完）——就会出现「告警说还是 IPv6、
 # 下面链接却全是 IPv4」这种自相矛盾，用户会当成故障。
 sub_server_ip() {
-    local v=""
-    v=$(grep -m1 -E '^[[:space:]]*server:[[:space:]]*' /etc/s-box/clmi.yaml 2>/dev/null |
+    local v="" clmi="${VPNMAX_CLMI_YAML:-/etc/s-box/clmi.yaml}"
+    # VPNMAX_CLMI_YAML 仅测试用（让回归直接调用本函数，而不是抄一份同样的管道去测）。
+    v=$(grep -m1 -E '^[[:space:]]*server:[[:space:]]*' "$clmi" 2>/dev/null |
         sed 's/^[[:space:]]*server:[[:space:]]*//' | tr -d '"[:space:]' || true)
     if [ -n "$v" ]; then
         printf '%s\n' "$v"

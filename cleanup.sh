@@ -29,7 +29,7 @@ VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
 # 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
 # 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
 # tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
-VPNMAX_BOOT_SHA256="3a879abd4c62cf9b50019a6083593dde12c83f6661535cb33a17fe4b24b7dc23"
+VPNMAX_BOOT_SHA256="176d3e7be04ae52e982b3d901ac7eb161e6b0184f9468aade3b916b98e208c11"
 # 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
 vpnmax_boot_base_allowed() {
     local b="${1:-}"
@@ -41,8 +41,15 @@ vpnmax_boot_base_allowed() {
 }
 # 下载 boot.sh → 用入口内嵌的期望哈希校验 → 通过后才落盘。失败返回非 0。
 vpnmax_fetch_boot() {
-    local base tmp got
-    for base in "${VPNMAX_RAW:-https://raw.githubusercontent.com/ccAzy/vpnmax/main}" "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main"; do
+    local base primary mirror tmp got
+    primary="${VPNMAX_RAW:-https://raw.githubusercontent.com/ccAzy/vpnmax/main}"
+    primary="${primary%/}"
+    # 镜像跟随主源的 ref（main / tag / commit），锁版本时不悄悄回落到 @main。
+    case "$primary" in
+    https://raw.githubusercontent.com/ccAzy/vpnmax/*) mirror="https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@${primary##*/}" ;;
+    *) mirror="" ;;
+    esac
+    for base in "$primary" ${mirror:+"$mirror"}; do
         if ! vpnmax_boot_base_allowed "$base"; then
             printf '[x] vpnmax: 引导源不在白名单（%s），已拒绝
 ' "$base" >&2
@@ -157,15 +164,19 @@ stop_services() {
 
 kill_procs() {
     echo "--- 终止进程 ---"
-    run_ok pkill -15 -f sing-box || true
+    # 用 -x 精确匹配进程名（comm）：pkill -f sing-box 会连命令行里带该字符串的无关进程
+    # （tail -f /var/log/sing-box.log、编辑器、别人的 ssh 命令等）一起杀掉。
+    run_ok pkill -15 -x sing-box || true
     sleep 2
     # 临时 Argo 隧道统一匹配口径（与 deploy_singbox keepalive 一致：cloudflared + tunnel + --url）
-    for proc in sing-box 'cloudflared.*tunnel.*--url'; do
-        if pgrep -f "$proc" &>/dev/null; then
-            run_ok pkill -9 -f "$proc" || true
-            ok "已终止: $proc"
-        fi
-    done
+    if pgrep -x sing-box &>/dev/null; then
+        run_ok pkill -9 -x sing-box || true
+        ok "已终止: sing-box"
+    fi
+    if pgrep -f 'cloudflared.*tunnel.*--url' &>/dev/null; then
+        run_ok pkill -9 -f 'cloudflared.*tunnel.*--url' || true
+        ok "已终止: cloudflared.*tunnel.*--url"
+    fi
 }
 
 # 精确停止 vpnmax 订阅端口对应的 busybox httpd，不按进程名全局杀进程。
@@ -387,7 +398,7 @@ verify_clean() {
     # 注意：pgrep -c 会把自己的 shell 也算进 /bin/bash 匹配，用 -f + 精确进程名排除干扰
     # pgrep 无匹配返回 1，pipefail + set -e 会让整行失败并静默终止脚本——
     # 偏偏「清理得最干净」时才会触发，于是成功反而报 exit=1 且不打收尾结论。
-    remaining=$( { pgrep -f 'sing-box|cloudflared.*tunnel.*--url' 2>/dev/null || true; } | wc -l)
+    remaining=$( { pgrep -x sing-box 2>/dev/null || true; pgrep -f 'cloudflared.*tunnel.*--url' 2>/dev/null || true; } | wc -l)
     if [ "$remaining" -eq 0 ]; then
         ok "进程已清理"
         PASS=$((PASS + 1))

@@ -283,6 +283,20 @@ vpnmax_systemd_dropin_set() { # <unit> <key> <value>
     mv -f "$tmp" "$file"
 }
 
+# 读取 vpnmax_systemd_dropin_set 写入的键值（同一路径约定：<sysdir>/<unit>.service.d/99-vpnmax.conf）。
+# verify.sh 等只读检查统一走这里，别再自己硬编码 /etc/systemd/system/... 路径去 grep。
+vpnmax_systemd_dropin_get() { # <unit> <key>
+    local unit="${1:-}" key="${2:-}"
+    local sysdir="${VPNMAX_SYSTEMD_DIR:-/etc/systemd/system}"
+    local file line
+    [ -n "$unit" ] && [ -n "$key" ] || return 1
+    file="$sysdir/${unit}.service.d/99-vpnmax.conf"
+    [ -f "$file" ] || return 1
+    # 先取行再返回值：不依赖 pipefail（cut 对空输入也退 0，会让「键不存在」误判成读到空值）。
+    line=$(grep -m1 -E "^${key}=" "$file" 2>/dev/null) || return 1
+    printf '%s\n' "${line#*=}"
+}
+
 # IPv4 优先（gai.conf）幂等单行。bootstrap 与 deploy_optimize 共用，故收在 common。
 # 用 mktemp 而非固定 /tmp 名：脚本以 root 运行，固定名可被本地用户预置符号链接利用。
 ensure_gai_ipv4() {

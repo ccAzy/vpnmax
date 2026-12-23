@@ -37,6 +37,11 @@ description: >
 12. **sb.sh 哈希复审**：重跑时即使 sb 存在也校验哈希（只信任当前 `SB_SHA256` 与 `SB_ARGO_PATCHED_SHA256` 两个常量；`SB_PATCH_MARKER` 仅作审计，不再作为可信白名单），不在可信集合则重新下载。
 13. **IPv4 锁定（入口+出口）**：入口IP（订阅 `server:`）走 `SB 15-1` 切换；出口 `route`/`dns`/`outbounds` 的 strategy 在部署流程中幂等对齐为 `prefer_ipv4`（`jq` 原子写带备份），`verify.sh` 只读校验并告警。
 14. **gai/legacy 兼容**：`gai.conf precedence ::ffff:0:0/96 100` 去重单行幂等，`sing-box 1.12+ legacy` 前置 `Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true` 防 `FATAL` 重启风暴。
+15. **sb 菜单契约**：`assert_sb_menu` 除版本横幅外还核对 `vendor/sb.sh` 主菜单标签（1 安装 / 9 刷新 / 15 换IP / 0 退出）是否仍在位；re-pin 后菜单序号漂移会在部署开头告警。
+16. **临时文件私有化**：TUIC 回环自检用 `mktemp -d` 私有目录（0700）放配置/日志并按唯一目录路径清理，不再写固定 `/tmp/vpnmax-verify-tuic.*`（防 root 符号链接覆盖）；cleanup/optimize 杀 sing-box/xray 用 `pkill -x` 精确进程名，不误伤命令行含同字样的进程。
+17. **drop-in 读写同源**：`vpnmax_systemd_dropin_set/get`（`lib/common.sh`）是 `99-vpnmax.conf` 的唯一读写路径约定，`verify.sh` 也走 getter 而不再硬编码 `/etc/systemd/system/...` grep。
+18. **可复现锁定版本**：`VPNMAX_RAW` 可指向自家仓库的 `main` / tag / commit；单文件自举与模块下载的 jsDelivr 镜像回落**跟随同一 ref**（不再写死 `@main`），所以 `VPNMAX_RAW=.../<REF>` + 同 `<REF>` 的入口 URL 能完整复现旧版本。只锁入口不锁 `VPNMAX_RAW` 会因内嵌 `VPNMAX_BOOT_SHA256` 与 main 的新 `boot.sh` 不一致而 fail-closed 拒绝加载。
+19. **CI 工作流也是门禁对象**：`tools/check-workflows.py` 在本地 `tools/run-tests.sh` 与 CI `test` job 中解析全部 `.github/workflows/*.yml`（重复 key 报错）、逐块 `bash -n` 每个 `run:`、要求所有 `uses:` pin 到 40 位 commit SHA；`upstream-drift.yml` 每周一巡检 `vendor` 依赖漂移，只写 Job Summary 并打 warning，不自动升级。
 
 ## 部署流程（从第一步开始）
 

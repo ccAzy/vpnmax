@@ -308,6 +308,18 @@ assert_sb_menu() {
     else
         info "[sb] 未从横幅识别到版本号，继续（依赖 SB_SHA256 锁定的菜单结构）"
     fi
+    # 菜单契约：下面各处的投喂序列写死了主菜单序号（1 安装 / 9 刷新 / 15 换IP / 0 退出）。
+    # vendor/sb.sh 是 pin 死的；一旦将来 re-pin 换了菜单结构，这里在部署开头就告警，
+    # 而不是等 printf 序列喂错、timeout 到点才发现「安装产物缺失」。
+    local _m _miss=""
+    for _m in '1. 一键安装 Sing-box' '9. 刷新并查看节点' '15. 更换IP刷新本地IP' '0. 退出脚本'; do
+        grep -qF -- "$_m" /usr/bin/sb 2>/dev/null || _miss="$_miss [$_m]"
+    done
+    if [ -n "$_miss" ]; then
+        warn "sb 主菜单与投喂序列契约不符（缺失:${_miss}）；序号可能已漂移，请复核 SB_COMMIT/SB_SHA256 与 lib/singbox.sh / lib/argo.sh 的 printf 序列"
+    else
+        info "sb 主菜单契约匹配（1/9/15/0 序号均在位）"
+    fi
     manifest "sb banner probe ver=${ver:-none}"
     return 0
 }

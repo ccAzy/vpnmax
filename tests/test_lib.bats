@@ -244,6 +244,32 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "锁版本时镜像跟随同一 ref，不回退 main（boot + 5 个入口）" {
+  run bash -c '
+    source lib/boot.sh
+    [ "$(vpnmax_mirror_base "https://raw.githubusercontent.com/ccAzy/vpnmax/main")" = "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main" ] || exit 1
+    [ "$(vpnmax_mirror_base "https://raw.githubusercontent.com/ccAzy/vpnmax/v1.2.3")" = "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@v1.2.3" ] || exit 1
+    sha=0123456789abcdef0123456789abcdef01234567
+    [ "$(vpnmax_mirror_base "https://raw.githubusercontent.com/ccAzy/vpnmax/$sha")" = "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@$sha" ] || exit 1
+    vpnmax_mirror_base "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main" && exit 1
+    vpnmax_mirror_base "https://evil.example/ccAzy/vpnmax/main" && exit 1
+    exit 0
+  '
+  [ "$status" -eq 0 ]
+  # 入口脚本在 boot.sh 加载前就要取引导文件，无法复用上面的函数：静态确认
+  # 5 个入口都从主源推导镜像，且旧的写死 @main 回落已经消失。
+  for s in bootstrap.sh deploy_optimize.sh deploy_singbox.sh cleanup.sh verify.sh; do
+    grep -qF 'mirror="https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@${primary##*/}"' "$s" || {
+      echo "$s 未从主源 ref 推导镜像"
+      false
+    }
+    ! grep -qF '"https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main"; do' "$s" || {
+      echo "$s 仍写死 @main 回落"
+      false
+    }
+  done
+}
+
 @test "systemd drop-in 写入按 key 合并，不覆盖 LimitNOFILE" {
   d=$(mktemp -d)
   mkdir -p "$d/sing-box.service.d"
@@ -274,4 +300,35 @@ EOF
     exit 0
   '
   [ "$status" -eq 0 ]
+}
+
+@test "systemd drop-in 读取走 vpnmax_systemd_dropin_get（verify.sh 不再硬编码路径 grep）" {
+  d=$(mktemp -d)
+  run env VPNMAX_SYSTEMD_DIR="$d" bash -c '
+    source lib/common.sh
+    vpnmax_systemd_dropin_set sing-box LimitNOFILE 1048576 || exit 1
+    vpnmax_systemd_dropin_set sing-box Environment ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true || exit 1
+    [ "$(vpnmax_systemd_dropin_get sing-box LimitNOFILE)" = "1048576" ] || exit 1
+    [ "$(vpnmax_systemd_dropin_get sing-box Environment)" = "ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true" ] || exit 1
+    vpnmax_systemd_dropin_get sing-box NoSuchKey && exit 1
+    vpnmax_systemd_dropin_get xr Environment && exit 1
+    exit 0
+  '
+  rm -rf "$d"
+  [ "$status" -eq 0 ]
+  run grep -c 'vpnmax_systemd_dropin_get sing-box' verify.sh
+  [ "$output" -ge 1 ]
+  run grep -c 'grep -q "ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS" /etc/systemd' verify.sh
+  [ "$output" = "0" ]
+}
+
+@test "sb 主菜单契约：投喂序号依赖的标签都在 vendor/sb.sh 里且校验在代码中" {
+  # lib/singbox.sh 投喂 1/9/15/0、lib/argo.sh 投喂 9/1：re-pin sb.sh 换了菜单就要同步复核这些序列
+  for label in '1. 一键安装 Sing-box' '9. 刷新并查看节点' '15. 更换IP刷新本地IP' '0. 退出脚本'; do
+    grep -qF -- "$label" vendor/sb.sh || { echo "vendor/sb.sh 缺失菜单标签: $label"; false; }
+  done
+  run grep -c "1. 一键安装 Sing-box" lib/singbox.sh
+  [ "$output" -ge 1 ]
+  run grep -c "15. 更换IP刷新本地IP" lib/singbox.sh
+  [ "$output" -ge 1 ]
 }

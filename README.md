@@ -2,6 +2,8 @@
   <img src="https://img.shields.io/badge/license-GPLv3-green" alt="license">
   <img src="https://img.shields.io/badge/platform-Debian%2FUbuntu-orange" alt="platform">
   <img src="https://img.shields.io/badge/service-sing--box-blue" alt="sing-box">
+  <img src="https://img.shields.io/github/actions/workflow/status/ccAzy/vpnmax/test.yml?branch=main&label=tests" alt="tests">
+  <img src="https://img.shields.io/github/actions/workflow/status/ccAzy/vpnmax/build-bbrv3.yml?branch=main&label=BBRv3%20kernel" alt="BBRv3 kernel build">
 </p>
 
 <h1 align="center">vpnmax</h1>
@@ -42,6 +44,26 @@ vpnmax 用来在 Debian/Ubuntu VPS 上快速部署代理节点，并自动完成
 ## 三步一键部署
 
 公开仓库后，三步命令都可以直接执行，不需要克隆仓库：
+
+### 锁定版本 / 可复现安装（可选）
+
+上面的命令跟随 `main`（永远最新）。要复现某次验证过的版本，把 `main` 换成同一个
+commit SHA 或 tag，并让 `VPNMAX_RAW` 指向同一个 ref（单文件模式会从这个源自举
+`lib/boot.sh` 与各模块，哈希链逐文件校验；主源不可达时回落的 jsDelivr 镜像也跟随同一 ref，
+不会悄悄跳回 `main`）：
+
+```bash
+REF=<commit-sha-或-tag>
+VPNMAX_RAW="https://raw.githubusercontent.com/ccAzy/vpnmax/$REF" \
+  bash <(curl -fsSL "https://raw.githubusercontent.com/ccAzy/vpnmax/$REF/deploy_optimize.sh")
+# 重启后同样锁定版本部署 sing-box：
+VPNMAX_RAW="https://raw.githubusercontent.com/ccAzy/vpnmax/$REF" \
+  bash <(curl -fsSL "https://raw.githubusercontent.com/ccAzy/vpnmax/$REF/deploy_singbox.sh")
+```
+
+`bootstrap.sh` / `cleanup.sh` / `verify.sh` 同理。不要只锁入口 URL 却让 `VPNMAX_RAW`
+留在 `main`：入口内嵌的 `VPNMAX_BOOT_SHA256` 锚定的是它自己那个提交的 `lib/boot.sh`，
+滚动升级后会因哈希不一致而拒绝加载（fail-closed，这是有意设计）。
 
 ### 1. 准备环境
 
@@ -290,7 +312,7 @@ lib/verify/        # verify 侧 time/tuic 回环 204
 
 ### 本地门禁（开发者 / AI agent）
 
-改完代码先跑一条命令，口径与 CI 一致（bats + shellcheck + lib 完整性）：
+改完代码先跑一条命令，口径与 CI 一致（bats + shellcheck + lib 完整性 + 工作流自检）：
 
 ```bash
 bash tools/run-tests.sh              # 全跑
@@ -303,7 +325,11 @@ bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
 > 门禁 R7d 会拒绝「模块内容与固定表不一致」的提交。单文件模式信任链为：
 > 入口 `VPNMAX_BOOT_SHA256` → `boot.sh` → `VPNMAX_MODULE_SHA256` → 实际文件。
 
-> **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行 4/30（CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
+> **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行 4/41（CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
+>
+> 工作流自检 `python3 tools/check-workflows.py` 需要 PyYAML（`apt-get install -y python3-yaml` / `pip install pyyaml`），
+> 会解析 `.github/workflows/*.yml`（含重复 key 检测）、把每个 `run:` 块单独过 `bash -n`、并拒绝未 pin 到 40 位 commit SHA 的 `uses:`。
+> CI 的 `test` job 与本地 `tools/run-tests.sh` 都会跑它；另有每周一次的 `上游漂移巡检` 工作流只报告 `tools/check-upstream-drift.sh` 的结果，不自动升级。
 
 仓库级约定（高风险/禁改目录、提交与推送规则）见 [AGENTS.md](AGENTS.md)。
 
@@ -358,8 +384,6 @@ bash cleanup.sh
 
 有意保留（对新面板有益，无需卸）：BBRv3 内核与网络优化、`gai.conf` IPv4 优先、`/var/backups/vpnmax` 防火墙备份（确认新面板正常后可手动删）。
 
-清理脚本会先把防火墙规则备份到：
-
 ---
 
 ## 常见问题
@@ -413,6 +437,9 @@ curl -v http://127.0.0.1:订阅端口/token/clmi.yaml
 - Argo 临时隧道没有固定 SLA，不等于永久稳定线路（已有自动保活，换域名后客户端需重新拉订阅）。
 - WARP 和域名分流属于可选增强功能，失败不一定代表核心节点部署失败。
 - Swap 主要用于小内存 VPS 防止 OOM，不会直接提升网速。
+- **订阅链接是明文 HTTP**（`http://IP:端口/token/...`）：token 在路径里、内容不加密，
+  链路上的旁观者/中间人可读取或篡改。仅适合自己可控的网络；链接暴露后请 `RESET_SUB=1`
+  轮转（见上文），需要 TLS 时改用 Argo/HTTPS 入口（TLS 由 Cloudflare 边缘终结）。
 - 验证状态（**2026-11-15 更新**）：
   - **Debian 12：虚拟机全流程实测** —— bootstrap → deploy_optimize → deploy_singbox → verify → cleanup
     全部跑通（`verify.sh` 39 项 0 失败、cleanup 后进程/端口/防火墙链/文件全 0），

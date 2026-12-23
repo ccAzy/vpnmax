@@ -1,0 +1,41 @@
+# 上游漂移巡检：把「冻结的第三方依赖悄悄落后」从隐性变显性。
+# 只报告（写入 Job Summary + 漂移时打 warning annotation），不自动升级、
+# 不创建 issue、不改任何文件 —— 是否 re-vendor 由人按 vendor/README.md 判断。
+name: 上游漂移巡检
+
+on:
+  schedule:
+    # 每周一 01:00 UTC（北京时间 09:00）
+    - cron: "0 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-drift
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: 巡检上游依赖并写入 Job Summary
+        run: |
+          set -uo pipefail
+          out=$(bash tools/check-upstream-drift.sh 2>&1 || true)
+          printf '%s\n' "$out"
+          {
+            echo '## vpnmax 上游漂移巡检'
+            echo
+            echo '```text'
+            printf '%s\n' "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if printf '%s\n' "$out" | grep -q '落后'; then
+            echo '::warning title=上游依赖落后::检测到上游依赖漂移，详见 Job Summary（仅报告，不自动升级）'
+          fi

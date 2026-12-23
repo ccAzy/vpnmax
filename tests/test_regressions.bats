@@ -58,16 +58,14 @@
 # ─────────────────────────── 订阅 server 真相源 ───────────────────────────
 
 @test "sub_server_ip 优先取 clmi.yaml 的 server（而不去查外部 IP）" {
-    command -v jq >/dev/null 2>&1 || skip "jq 缺失"
     d=$(mktemp -d)
-    mkdir -p "$d/etc"
-    printf 'proxies:\n  - name: x\n    server: 203.0.113.9\n    port: 443\n' >"$d/etc/clmi.yaml"
-    # 把 /etc/s-box 指到临时目录：函数里写死了该路径，用 bind 不可行，
-    # 这里改为直接验证解析逻辑（同一段 sed/tr 管道）
-    got=$(grep -m1 -E '^[[:space:]]*server:[[:space:]]*' "$d/etc/clmi.yaml" \
-        | sed 's/^[[:space:]]*server:[[:space:]]*//' | tr -d '"[:space:]' || true)
+    printf 'proxies:\n  - name: x\n    server: 203.0.113.9\n    port: 443\n' >"$d/clmi.yaml"
+    # 直接调用真实函数（VPNMAX_CLMI_YAML 是测试用路径覆盖，默认仍是 /etc/s-box/clmi.yaml）。
+    # 旧测试自己重抄了一遍 grep|sed|tr 管道——函数改坏了测试照样绿，等于没钉住。
+    run env VPNMAX_CLMI_YAML="$d/clmi.yaml" bash -c 'source lib/common.sh; source lib/subscription.sh; sub_server_ip'
     rm -rf "$d"
-    [ "$got" = "203.0.113.9" ]
+    [ "$status" -eq 0 ]
+    [ "$output" = "203.0.113.9" ]
 }
 
 @test "端口 / token 白名单拒绝畸形值（订阅链接拼接前的防线）" {
@@ -92,6 +90,27 @@
     run grep -c 'kill -9 \$_vpid' lib/verify/tuic.sh
     [ "$output" = "0" ]
     run grep -c "pkill -9 -f 'vpnmax-verify-tuic" lib/verify/tuic.sh
+    [ "$output" -ge 1 ]
+}
+
+@test "TUIC 自检临时文件落在私有 mktemp 目录，不再写固定 /tmp 名" {
+    # root 对固定 /tmp 名做 ">" 会被本地用户预置符号链接利用覆盖任意文件。
+    run grep -c '/tmp/vpnmax-verify-tuic\.json' lib/verify/tuic.sh
+    [ "$output" = "0" ]
+    run grep -c 'mktemp -d /tmp/vpnmax-verify-tuic\.XXXXXX' lib/verify/tuic.sh
+    [ "$output" -ge 1 ]
+    run grep -c 'rm -rf "\$_tdir"' lib/verify/tuic.sh
+    [ "$output" -ge 1 ]
+}
+
+@test "cleanup/deploy_optimize 按进程名精确杀 sing-box/xray（不再 pkill -f）" {
+    run grep -c 'pkill -[0-9]* -f sing-box' cleanup.sh
+    [ "$output" = "0" ]
+    run grep -c 'pkill -[0-9]* -f xray' deploy_optimize.sh
+    [ "$output" = "0" ]
+    run grep -c 'pkill -15 -x sing-box' cleanup.sh
+    [ "$output" -ge 1 ]
+    run grep -c 'pkill -9 -x sing-box' deploy_optimize.sh
     [ "$output" -ge 1 ]
 }
 

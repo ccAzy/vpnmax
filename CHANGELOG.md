@@ -1,5 +1,53 @@
 # Changelog
 
+## 2026-12-23（续二）— 借鉴固件仓库的工程化：可复现锁版本 / 工作流自检 / 上游漂移巡检
+
+对比 `weekdaycare/immortalwrt-mt7981-cudy-tr3000`（按设备/commit 选编、明确发布节奏、
+文档直达）与自家 `ccAzy/immortalwrt` 的 `padavanonly-24.10-6.6` 分支（工作流内嵌
+`run:` 块语法自检、产物校验、pin 依赖）后，挑出 vpnmax 真正缺的三块补上：
+
+- **可复现锁版本（修 bug）**：`lib/boot.sh:vpnmax_fetch` 与 5 个入口的
+  `vpnmax_fetch_boot` 原来把 jsDelivr 回落写死为 `@main`。当 `VPNMAX_RAW` 指向
+  tag/commit 时，主源一旦不可达，镜像会取回 `main` 的文件；新 `boot.sh` 的
+  `BOOT_SHA256` 与旧入口内嵌的 `VPNMAX_BOOT_SHA256` 必然对不上，锁版本直接失效。
+  现在新增 `vpnmax_mirror_base()`，镜像跟随主源**同一 ref**（main/tag/SHA），
+  入口侧同步做同样的推导；默认 main 行为不变。README 增「锁定版本 / 可复现安装」示例。
+- **工作流自检进本地门禁与 CI**：新增 `tools/check-workflows.py`（PyYAML）——
+  ① YAML 可解析且**重复 key 直接报错**（PyYAML 默认静默覆盖）；
+  ② 每个 step 的 `run:` 块单独过 `bash -n`（当前 27 块，含 heredoc/多行脚本）；
+  ③ 每个 `uses:` 必须是 `owner/repo@<40 位 commit SHA>`（拒绝浮动 tag/branch）。
+  `.github/workflows/test.yml` 的 `test` job 增一步安装 `python3-yaml` 并执行；
+  `tools/run-tests.sh` 从三道检查变四道；AGENTS.md 同步。
+- **上游漂移巡检自动化**：新增 `.github/workflows/upstream-drift.yml`（每周一 01:00 UTC
+  + `workflow_dispatch`，只读权限）—— 复用 `tools/check-upstream-drift.sh`，结果写入
+  Job Summary，检测到「落后」时打 `::warning`；**只报告，不自动升级、不建 issue、不改文件**。
+- 回归：bats 新增「锁版本时镜像跟随同一 ref，不回退 main（boot + 5 个入口）」1 条，
+  测试总数 41；`VPNMAX_LIB_REV` 与二轮审计收尾合并为 `2026-12-23.4`，
+  `BOOT_SHA256` / `VPNMAX_MODULE_SHA256` / 5 个入口信任锚经 `tools/update-boot-hashes.py` 重算。
+  验证：本地四道门禁全绿（bats 41 条，jq 缺失时 2 条按设计 skip）。
+
+## 2026-12-23（续）— 二轮审计运行时加固：TUIC 临时文件私有化 / pkill 收窄 / drop-in 读写同源 / sb 菜单契约
+
+（镜像跟随 ref、工作流自检、上游漂移巡检见上节；两轮改动合并为 `VPNMAX_LIB_REV="2026-12-23.4"`。）
+
+- `lib/verify/tuic.sh`：固定 `/tmp/vpnmax-verify-tuic.json|.log` 改为
+  `mktemp -d /tmp/vpnmax-verify-tuic.XXXXXX`（0700）内 `tuic.json`/`tuic.log`；
+  `pkill -9 -f 'vpnmax-verify-tuic\.'` 按唯一目录精确清理孤儿，结束 `rm -rf` 私有目录。
+  旧写法以 root 对固定 /tmp 名做 `>`，可被本地用户预置符号链接覆盖任意文件。
+- `lib/subscription.sh:sub_server_ip`：`clmi.yaml` 路径接受 `VPNMAX_CLMI_YAML` 测试覆盖
+  （默认 `/etc/s-box/clmi.yaml` 不变）；回归测试改为直接调用真函数，不再重抄同一段管道。
+- `lib/common.sh` 新增 `vpnmax_systemd_dropin_get`（与 set 同一路径/命名约定，键不存在返回非 0，
+  不依赖 pipefail）；`verify.sh` 的 legacy env 检查改走 getter，去掉硬编码路径 grep。
+- `lib/singbox.sh:assert_sb_menu` 增菜单契约：核对 `/usr/bin/sb` 含 1 安装 / 9 刷新 /
+  15 换IP / 0 退出 四个主菜单标签，缺失即告警（vendor re-pin 后序号漂移在部署开头暴露）；
+  bats 同步钉住 `vendor/sb.sh` 的这四个标签。
+- `cleanup.sh` / `deploy_optimize.sh`：`pkill -f sing-box|xray` → `pkill -x sing-box|xray`
+  （按 comm 精确匹配，不误伤命令行含同字样的无关进程；cleanup 残余检查同理）。
+- README「重要限制」补订阅明文 HTTP 边界（token 在路径、链路可读可改，暴露后 `RESET_SUB=1`）；
+  SKILL.md 增第 15–17 条。
+- 新增 bats 4 条（TUIC 私有目录、dropin getter、sb 菜单契约、`pkill -x` 静态回归）；
+  总数 36 → 41（含上节镜像跟随 1 条）。
+
 ## 2026-12-23 — 全面审计后的供应链/权限/并发加固（P0×3 + P1×6 + 文档/CI 对齐）
 
 ### P0-1 单文件自举：入口内嵌信任锚 + 严格白名单

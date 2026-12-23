@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本地门禁：一条命令复刻 CI 的三道检查（bats / shellcheck / lib 完整性）。
+# 本地门禁：一条命令复刻 CI 的四道检查（bats / shellcheck / lib 完整性 / 工作流自检）。
 #
 #   bash tools/run-tests.sh              # 全跑（与 CI 同口径）
 #   bash tools/run-tests.sh --tests-only # 只跑 bats
@@ -88,6 +88,11 @@ if ! $TESTS_ONLY; then
 
     step "lib 完整性门禁（R1-R7）"
     "$PY" tools/check-lib-integrity.py || fail=1
+
+    # workflow 也是代码：YAML 重复 key、run: 块 shell 语法、action 是否 pin 到 SHA。
+    # 依赖 PyYAML（python3-yaml）；缺失时脚本退 2，按门禁失败处理而不是静默跳过。
+    step "工作流自检（YAML / 内嵌 shell / action SHA pin）"
+    "$PY" tools/check-workflows.py || fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then
