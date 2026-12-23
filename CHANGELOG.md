@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-23（续四）— README 校准（与三轮修复后的实现对齐）
+
+- `README.md`：
+  - 「默认设置：不启用防火墙」→「默认不封锁 VMess 明文端口（限速 / 防探测链仍会启用）」：
+    `VMESS_LOCK=off` 只关掉 VMess 端口那一条 DROP，`VPNMAX_ANTIPROBE`（hashlimit 限速 /
+    单 IP 连接数上限 / SSH 爆破防御）与 `VPNMAX_PORTHOP`（端口跳跃 DNAT）始终启用。
+  - IPv4 锁定描述校准：出口是 `prefer_ipv4`（不是 `ipv4_only`），且每次部署都幂等对齐（不是仅 `--force`）。
+  - verify 检查清单：时间同步补「已选中参考源（Reference ID 非 `.`）」；WARP 域名分流改为
+    「`sb.json` 域名规则数 + 是否指向非 direct 出口」。
+  - `RESET_SUB` 说明更正：轮转的是端口，`token` = 节点 UUID 不变（要换 UUID 需在 sb 重建节点）。
+  - 测试数 4/41 → 4/49；删除已不存在的 Swap 说明；「vpnmax 融合说明（相对 vpnmax 的增量）」→
+    「vpnmax 相对上游的增量（融合说明）」；验证状态补 2026-12-23 一条；顶部加 CHANGELOG / SKILL / AGENTS 链接。
+- `SKILL.md`：第 6 条「默认不启用防火墙」措辞同步更正。
+
 ## 2026-12-23（续三）— 三轮质检：生命周期 / 口径一致性修复
 
 - `deploy_optimize.sh`：`vpnmax_lock` 函数内 `trap '…' EXIT INT TERM` 会覆盖先前装的

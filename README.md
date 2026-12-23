@@ -11,6 +11,8 @@
 
 <p align="center">基于 <a href="https://github.com/yonggekkk/sing-box-yg">yonggekkk/sing-box-yg</a> 和 <a href="https://github.com/byJoey/Actions-bbr-v3">byJoey/Actions-bbr-v3</a> 的集成、改造与安全加固。</p>
 
+<p align="center"><a href="CHANGELOG.md">更新日志</a> · <a href="SKILL.md">SKILL.md（AI agent 速查）</a> · <a href="AGENTS.md">AGENTS.md（仓库约定）</a></p>
+
 ---
 
 ## 先看这里
@@ -23,7 +25,7 @@ vpnmax 用来在 Debian/Ubuntu VPS 上快速部署代理节点，并自动完成
 - Hysteria2/Tuic5 端口跳跃（重跑前自动清理过期跳跃段 NAT 残留）
 - Argo 临时隧道 + **三级自愈保活**：进程挂掉重启、隧道僵死探测后自动重连换新域名、新域名自动同步进订阅
 - WARP 域名分流
-- **IPv4 锁定**：入口 IP 走 SB 15-1 切换（订阅 server: 用 IPv4），出口 `route/outbounds/dns` 仅 `--force` 时原子 `jq` 改 `ipv4_only`（`sb-yg` 重建回退 `prefer_ipv6` 自动纠回）、`gai.conf` 单行幂等、`sing-box 1.12+ legacy` 兼容（`ENABLE_DEPRECATED...`）
+- **IPv4 锁定**：入口 IP 走 SB 15-1 切换（订阅 `server:` 用 IPv4）；出口 `route/outbounds/dns` 每次部署都幂等对齐为 `prefer_ipv4`（`jq` 原子写 + 备份，`sb-yg` 重建回退 `prefer_ipv6` 会被自动纠回）；`gai.conf` 单行幂等；`sing-box 1.12+ legacy` 兼容（`ENABLE_DEPRECATED...`）
 - Clash/Mihomo、Sing-box 和通用订阅生成（**订阅端口重跑保持不变**，客户端地址长期有效）
 - **内核默认跟随上游最新**（`VPNMAX_SINGBOX_PIN=x.y.z` 可冻结）；能否使用由真实
   `sing-box check` 解析判定，不看版本号
@@ -150,7 +152,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ccAzy/vpnmax/main/deploy_sin
 
 ---
 
-## 默认设置：不启用防火墙
+## 默认不封锁 VMess 明文端口（限速 / 防探测链仍会启用）
 
 默认情况下：
 
@@ -158,7 +160,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ccAzy/vpnmax/main/deploy_sin
 VMESS_LOCK=off
 ```
 
-明文 VMess 端口直接暴露公网（配合密钥登录/关闭密码登录已足够安全，不需要防火墙锁端口）。适合使用 6688 等非默认 SSH、仅密钥登录、无其他暴露面、希望节点全通的场景。
+此时**不会**对明文 VMess 端口做公网 DROP：该端口直连可达（配合密钥登录/关闭密码登录已足够安全）。适合使用 6688 等非默认 SSH、仅密钥登录、无其他暴露面、希望节点全通的场景。
+
+注意 `VMESS_LOCK=off` 只关掉这一条 DROP，不代表「没有防火墙」：部署仍会启用独立命名链
+`VPNMAX_ANTIPROBE`（TCP/UDP 代理端口 hashlimit 限速、单 IP 连接数上限、SSH 爆破防御）与
+`VPNMAX_PORTHOP`（Hysteria2/Tuic5 端口跳跃 DNAT）。`verify.sh` 会分别检查这两条链。
 
 如果你希望额外启用防主动探测（封锁明文 VMess 公网端口，仅 Argo 回环可达）：
 
@@ -184,8 +190,8 @@ SERVER_IP="你的服务器IP" bash verify.sh
 
 检查内容包括：
 
-- **时间同步**：`chrony Leap Normal` / `System clock synchronized` / `ntpdate` 偏移（P0，Reality/VMess 对时）
-- **IPv4 锁定**：`gai.conf 单行 / legacy env / 出口 route/outbounds/dns ipv4_only` + **订阅入口 IP 已切 IPv4**（JP/HK 订阅回退根因）
+- **时间同步**：`chrony Leap Normal` **且已选中参考源**（Reference ID 不以 `.` 开头）/ `System clock synchronized` / `ntpdate` 偏移（P0，Reality/VMess 对时；只看 Leap 会假绿灯）
+- **IPv4 锁定**：`gai.conf 单行 / legacy env / 出口 route/outbounds/dns 为 prefer_ipv4` + **订阅入口 IP 已切 IPv4**（JP/HK 订阅回退根因）
 - sing-box 是否安装和运行
 - **内核与配置配对**：实跑 `sing-box check -c sb.json`（不看版本号——版本号会误杀可用组合，
   也会放过「版本够新但配置真坏」）
@@ -200,7 +206,7 @@ SERVER_IP="你的服务器IP" bash verify.sh
 - VMess 明文端口锁定（默认 off，开启时才会检查）
 - Argo 隧道（HTTP 4xx 视为可达，仅超时才报不可达，避免误报）
 - 三种订阅链接（含订阅端口是否可访问）
-- WARP 域名分流文件
+- WARP 域名分流（`sb.json` 里域名规则条数 + 是否指向非 direct 出口）
 
 ---
 
@@ -249,7 +255,7 @@ bash deploy_singbox.sh --force
 - **不会卡死**：sb 菜单投喂有 timeout + 结束清理残留进程兜底
 - **订阅端口保持不变**：重跑复用已有订阅端口，客户端订阅地址长期有效（`RESET_SUB=1` 强制轮转除外）
 - **幂等清理跳跃段 NAT 残留**：重跑前自动清掉过期端口跳跃规则，不影响 hy2/tuic
-- **时间自动对准**：首次部署即装 `chrony` 国内源（阿里云/cn.pool），`verify.sh` 会验 `Leap Normal`，杜绝 `bad timestamp` 全不通
+- **时间自动对准**：首次部署即装 `chrony` 国内源（阿里云/cn.pool），`verify.sh` 会验 `Leap Normal` 且已选中参考源，杜绝 `bad timestamp` 全不通
 - **重复跑安全**：BBRv3 等系统优化幂等，已生效自动跳过
 
 ### 订阅暴露后一键轮转
@@ -261,7 +267,9 @@ RESET_SUB=1 bash deploy_singbox.sh
 # 或 bash deploy_singbox.sh --reset-sub
 ```
 
-旧链接立即 `404`，新订阅 `clmi.yaml/tuic5.txt` 已切到新 `token/端口`，TUIC 当前为 `54321`（`40254` 已知易被限速，`verify.sh` 会黄灯提醒）
+旧链接（旧端口）立即失效，新订阅用**新端口**重新生成；`token` 就是节点 UUID，**不会**随轮转改变
+（要换 UUID 需在 `sb` 里重新生成节点，全部客户端需重配）。TUIC 默认端口 `54321`（`40254` 已知易被限速，
+`verify.sh` 会黄灯提醒）。
 
 ## 重复执行与并发
 
@@ -325,7 +333,7 @@ bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
 > 门禁 R7d 会拒绝「模块内容与固定表不一致」的提交。单文件模式信任链为：
 > 入口 `VPNMAX_BOOT_SHA256` → `boot.sh` → `VPNMAX_MODULE_SHA256` → 实际文件。
 
-> **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行 4/41（CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
+> **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行个位数（实测 4/49；CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
 >
 > 工作流自检 `python3 tools/check-workflows.py` 需要 PyYAML（`apt-get install -y python3-yaml` / `pip install pyyaml`），
 > 会解析 `.github/workflows/*.yml`（含重复 key 检测）、把每个 `run:` 块单独过 `bash -n`、并拒绝未 pin 到 40 位 commit SHA 的 `uses:`。
@@ -436,11 +444,13 @@ curl -v http://127.0.0.1:订阅端口/token/clmi.yaml
 - 服务器优化不能保证所有运营商线路都变快；绕路、丢包、拥塞和商家限速需要实际测速。
 - Argo 临时隧道没有固定 SLA，不等于永久稳定线路（已有自动保活，换域名后客户端需重新拉订阅）。
 - WARP 和域名分流属于可选增强功能，失败不一定代表核心节点部署失败。
-- Swap 主要用于小内存 VPS 防止 OOM，不会直接提升网速。
 - **订阅链接是明文 HTTP**（`http://IP:端口/token/...`）：token 在路径里、内容不加密，
   链路上的旁观者/中间人可读取或篡改。仅适合自己可控的网络；链接暴露后请 `RESET_SUB=1`
   轮转（见上文），需要 TLS 时改用 Argo/HTTPS 入口（TLS 由 Cloudflare 边缘终结）。
-- 验证状态（**2026-11-15 更新**）：
+- 验证状态（**2026-11-15 更新**，2026-12-23 补充）：
+  - **2026-12-23**：7.4.0 内核的 4 个 Release（x86_64 / arm64 × standard / max）构建成功并回填
+    `SHA256SUMS`；四道本地门禁（bats 49 条 / shellcheck / R1–R7d / 工作流自检）与 CI
+    （`test` + `smoke`）全绿。CI 仍只覆盖 `--dry-run` 与 `verify.sh`，**不包含真实部署**。
   - **Debian 12：虚拟机全流程实测** —— bootstrap → deploy_optimize → deploy_singbox → verify → cleanup
     全部跑通（`verify.sh` 39 项 0 失败、cleanup 后进程/端口/防火墙链/文件全 0），
     内核按最新（1.14.4）安装、`sing-box check` 通过、五协议端口齐全、订阅返回 200。
@@ -455,7 +465,7 @@ curl -v http://127.0.0.1:订阅端口/token/clmi.yaml
 
 ---
 
-## vpnmax 融合说明（相对 vpnmax 的增量）
+## vpnmax 相对上游的增量（融合说明）
 
 - **sb 零上游**：`vendor/sb.sh` 入仓，部署优先本地拷贝，缺失才回退自家 raw，全程 SHA256 校验；`SB_URL` 已指向自家仓库。
   - 注意：`vendor/` 目前只有 `sb.sh`。`acme.sh` / `CFwarp.sh` / `bbr.sh` / `sbwpph` **尚未入仓**，用到这些功能时仍会实时拉取上游，详见 `vendor/README.md` 的“未入仓清单”。
