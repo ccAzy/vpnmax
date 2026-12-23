@@ -35,7 +35,7 @@ VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
 # 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
 # 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
 # tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
-VPNMAX_BOOT_SHA256="176d3e7be04ae52e982b3d901ac7eb161e6b0184f9468aade3b916b98e208c11"
+VPNMAX_BOOT_SHA256="ec90778df54b1f1687ce1bb9ba75632825f07be1cc870c78a6f239b3cfb68d52"
 # 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
 vpnmax_boot_base_allowed() {
     local b="${1:-}"
@@ -158,6 +158,12 @@ fi
 if ! $DRY_RUN; then
     vpnmax_lock system
 fi
+# vpnmax_lock 内部会装它自己的 EXIT/INT/TERM trap（只删锁文件），把上面 cleanup() 的 EXIT trap
+# 覆盖掉 → BBR_TMPDIR（/tmp/vpnmax-bbr.*，失败时里面还留着 141MB 的 deb）永远不会被清。
+# 所以在拿锁之后把 trap 重装回来；cleanup() 自己也删 VPNMAX_LOCK_FILE，锁不会泄漏。
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # dry-run 包装：--dry-run 时不执行副作用命令
 

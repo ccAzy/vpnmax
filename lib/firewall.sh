@@ -165,7 +165,7 @@ apply_antiprobe() {
     # SSH 端口不写死 22：2026-09-23 实测服务器 SSH 常在 6688，写死 22 等于保护了错端口。
     # 解析顺序：环境变量 SSH_PORT > sshd 自身解析（-T 已展开 Include，取全量多 Port）> 读配置（展 Include、跳 Match 块、取多 Port）> 22
     # Debian/Ubuntu 均 /etc/ssh/sshd_config + sshd_config.d/*.conf + /usr/sbin/sshd，语义一致。
-    local _ssh_ports="" _p
+    local _ssh_ports="" _p _main_ports=""
     if [ -n "${SSH_PORT:-}" ]; then
         _ssh_ports="$SSH_PORT"
     else

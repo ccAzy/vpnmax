@@ -177,3 +177,27 @@
     [ "$status" -eq 2 ]
     [[ "$output" == *"未知参数"* ]]
 }
+
+# ───────────────────────── 三轮质检：生命周期 / 口径一致性回归 ─────────────────────────
+
+@test "deploy_optimize：拿锁后重装 EXIT trap（vpnmax_lock 的 trap 会覆盖 cleanup，BBR_TMPDIR 泄漏）" {
+    run bash -c 'awk "/vpnmax_lock system/{seen=1} seen && /^trap cleanup EXIT/{found=1} END{exit !found}" deploy_optimize.sh'
+    [ "$status" -eq 0 ]
+}
+
+@test "verify.sh 进程检查用 pgrep -x sing-box（与 cleanup/optimize 的 pkill -x 同口径）" {
+    run grep -c 'pgrep -f sing-box' verify.sh
+    [ "$output" = "0" ]
+    run grep -c 'pgrep -x sing-box' verify.sh
+    [ "$output" -ge 1 ]
+}
+
+@test "deploy_singbox：RESET_SUB=true 归一为 1（否则已部署机整段跳过，轮转不生效）" {
+    run grep -c '1 | true | yes) RESET_SUB=1' deploy_singbox.sh
+    [ "$output" -ge 1 ]
+}
+
+@test "check-lib-integrity：先判违规再打 [OK]（失败时不再先印一行「全部通过」）" {
+    run bash -c 'awk "/^if violations:/{v=NR} /print\(f\"\[OK\]/{o=NR} END{exit !(v && o && v < o)}" tools/check-lib-integrity.py'
+    [ "$status" -eq 0 ]
+}

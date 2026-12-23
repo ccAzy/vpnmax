@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-23（续三）— 三轮质检：生命周期 / 口径一致性修复
+
+- `deploy_optimize.sh`：`vpnmax_lock` 函数内 `trap '…' EXIT INT TERM` 会覆盖先前装的
+  `trap cleanup EXIT` → `cleanup()` 永不执行，`BBR_TMPDIR`（/tmp/vpnmax-bbr.*，失败时里面
+  还留着 141MB 的 deb）泄漏。拿锁之后重装三个 trap；`cleanup()` 自身也删 `VPNMAX_LOCK_FILE`。
+- `lib/optimize.sh:apply_smart_bandwidth_tuning`：测速换算 `dl_bytes*8/10000/10` 比真实值
+  大 100 倍（10MB/10s 即 8 Mbit/s 会算成 800），带宽档永远顶格 → buffer 恒取最大档。
+  改用 `curl -w '%{speed_download}'` 的实测字节/秒换算 Mbit/s（>1 Mbit/s 才采信，否则回落默认）。
+- `lib/optimize.sh:ensure_grub_boot`：GRUB 菜单解析的 awk 没区分 menuentry 的收尾 `}` 与
+  submenu 的收尾 `}` —— bbrv3 条目不是子菜单第一项时路径丢掉「子菜单>」前缀。
+  抽出 `vpnmax_grub_find_bbrv3_entry()`（可离线回归），用 inentry 标记修正。
+- `lib/verify/time.sh:verify_time`：chrony「已同步」判据与 `ensure_time_sync` 对齐
+  （Leap status Normal 且 Reference ID 不以 '.' 开头）；旧判据只看 Leap，未选中源也报绿灯。
+- `verify.sh`：进程检查 `pgrep -f sing-box` → `pgrep -x sing-box`（与 cleanup/optimize 的
+  `pkill -x` 同口径，防 `tail -f …/sing-box.log` 之类假命中）；Argo URL 取 `tail -1`
+  （与 G7 / keepalive 的 get_url 一致）。
+- `deploy_singbox.sh`：`RESET_SUB=true` 归一为 `1`（subscription.sh 认 true，但「已部署跳过」
+  判断只认 1 → `RESET_SUB=true bash deploy_singbox.sh` 会整段跳过，轮转不生效）。
+- `lib/firewall.sh`：`_main_ports` 补 `local`（不再泄漏为全局变量）。
+- `tools/check-lib-integrity.py`：原先无条件先印 `[OK] R1-R7d 全部通过` 再列违规 —— 失败时
+  第一行仍是 OK。改为先判违规（有则列出并 exit 1），全部通过才打 OK。
+- 新增 bats 8 条（deploy_optimize trap 顺序、verify.sh pgrep -x、RESET_SUB 归一、门禁 OK 顺序、
+  buffer 档位、speed_download、GRUB 解析、verify_time 判据），总数 41 → 49。
+- `VPNMAX_LIB_REV` → `2026-12-23.5`；`BOOT_SHA256` / 模块表 / 5 个入口锚经
+  `tools/update-boot-hashes.py` 重算。
+
 ## 2026-12-23（续二）— 借鉴固件仓库的工程化：可复现锁版本 / 工作流自检 / 上游漂移巡检
 
 对比 `weekdaycare/immortalwrt-mt7981-cudy-tr3000`（按设备/commit 选编、明确发布节奏、

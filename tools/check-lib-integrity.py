@@ -286,13 +286,15 @@ for e in ENTRIES:
                 continue
             notes.append(f"  {e}:{i + 1} {n}")
 
+if violations:
+    print(f"[X] {len(violations)} 项违规：")
+    for v in violations:
+        print("  " + v)
+    sys.exit(1)
+
+# 先判违规再打 OK：旧顺序无条件先印一行「[OK] R1-R7d 全部通过」，
+# 失败时终端里也留着这句，看头一行的人会以为门禁过了（2026-12-23 沙箱实测踩到）。
 print(f"[OK] R1-R7d 全部通过：{len(shells)} 个 shell 文件，{len(ENTRIES)} 个入口脚本")
 if notes:
     print(f"\n参考（可能的外部命令调用，未判失败，{len(notes)} 项）：")
     print("\n".join(notes[:15]))
-
-if violations:
-    print(f"\n[X] {len(violations)} 项违规：")
-    for v in violations:
-        print("  " + v)
-    sys.exit(1)

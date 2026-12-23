@@ -332,3 +332,41 @@ EOF
   run grep -c "15. 更换IP刷新本地IP" lib/singbox.sh
   [ "$output" -ge 1 ]
 }
+
+@test "calculate_smart_buffer_mb 档位：8 Mbit/s 亚太 → 8MB（旧测速公式放大 100 倍会顶到 32MB）" {
+  run bash -c 'source lib/common.sh; source lib/optimize.sh; calculate_smart_buffer_mb 8 asia 64'
+  [ "$status" -eq 0 ]
+  [ "$output" = "8" ]
+}
+
+@test "智能带宽调优用 curl %{speed_download} 实测速率，不再按 size_download 假定时长折算" {
+  run grep -c 'speed_download' lib/optimize.sh
+  [ "$output" -ge 1 ]
+  run grep -c 'size_download' lib/optimize.sh
+  [ "$output" = "0" ]
+}
+
+@test "GRUB 菜单解析：bbrv3 不是子菜单第一项时仍带「子菜单>」前缀" {
+  d=$(mktemp -d)
+  printf '%s\n' \
+    "menuentry 'Ubuntu' --class ubuntu {" \
+    "	linux /vmlinuz-7.4.0-generic" \
+    "}" \
+    "submenu 'Advanced options for Ubuntu' \$menuentry_id_option 'gnulinux-advanced' {" \
+    "	menuentry 'Ubuntu, with Linux 7.4.0-generic' --class ubuntu {" \
+    "		linux /vmlinuz-7.4.0-generic" \
+    "	}" \
+    "	menuentry 'Ubuntu, with Linux 7.4.0-joeyblog-bbrv3-max' --class ubuntu {" \
+    "		linux /vmlinuz-7.4.0-joeyblog-bbrv3-max" \
+    "	}" \
+    "}" >"$d/grub.cfg"
+  run bash -c 'source lib/common.sh; source lib/optimize.sh; vpnmax_grub_find_bbrv3_entry "$1"' _ "$d/grub.cfg"
+  rm -rf "$d"
+  [ "$status" -eq 0 ]
+  [ "$output" = "Advanced options for Ubuntu>Ubuntu, with Linux 7.4.0-joeyblog-bbrv3-max" ]
+}
+
+@test "verify_time 的 chrony 判据与 ensure_time_sync 同口径（Leap Normal 且 Reference ID 非 '.'）" {
+  run grep -cF 'Reference ID *: *\.' lib/verify/time.sh
+  [ "$output" -ge 1 ]
+}

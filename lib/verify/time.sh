@@ -4,12 +4,17 @@
 VPNMAX_VERIFY_TIME_LOADED=1
 
 verify_time() {
+    local _track=""
     echo "--- 时间同步 ---"
     if command -v chronyc >/dev/null 2>&1; then
-        if chronyc tracking 2>/dev/null | grep -q 'Leap status.*Normal'; then
-            ok "chrony 已同步（Leap Normal）"
+        _track=$(chronyc tracking 2>/dev/null || true)
+        # 判据与 lib/time.sh:ensure_time_sync 对齐：Leap status Normal 只说明没有闰秒事件，
+        # 不代表已选中参考源（未同步时 Reference ID 以 '.' 开头）。只看 Leap 会报假绿灯。
+        if printf '%s\n' "$_track" | grep -qE 'Leap status *: *Normal' &&
+           ! printf '%s\n' "$_track" | grep -qE 'Reference ID *: *\.'; then
+            ok "chrony 已同步（Leap Normal 且已选中参考源）"
             PASS=$((PASS + 1))
-        else warn "chrony 未 Normal（$(chronyc tracking 2>/dev/null | grep 'Leap status' | head -1)）"; fi
+        else warn "chrony 未同步（$(printf '%s\n' "$_track" | grep -E 'Leap status|Reference ID' | tr '\n' ' ' | sed 's/ *$//')）"; fi
         if chronyc sources -v 2>/dev/null | grep -q '\^'; then
             ok "chrony 源可达"
             PASS=$((PASS + 1))

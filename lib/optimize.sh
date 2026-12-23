@@ -463,6 +463,21 @@ UNIT
     ok "多队列 RPS/XPS、ethtool、fq 已配置并持久化 (vpnmax-net-tuning.service)"
 }
 
+# 从 grub.cfg 解析 BBRv3 菜单项的完整标题路径（「子菜单>条目」；顶层则只有条目）。
+# 独立成函数是为了可离线回归（ensure_grub_boot 调用它，测试可直接喂样例 grub.cfg）。
+vpnmax_grub_find_bbrv3_entry() { # <grub.cfg>
+    awk -F"'" '
+        /^[[:space:]]*submenu /   { d++; st[d]=$2; next }
+        /^[[:space:]]*menuentry / {
+            if ($2 ~ /bbrv3/) { p=""; for (i=1;i<=d;i++) p=p st[i] ">"; print p $2; exit }
+            inentry=1; next
+        }
+        # 只有 submenu 自己的收尾 } 才让 d 出栈：旧写法把同层前一个 menuentry 的收尾 }
+        # 也当成 submenu 结束 → bbrv3 条目不是子菜单第一项时路径丢了「子菜单>」前缀。
+        /^\}/                     { if (inentry) inentry=0; else if (d>0) d-- }
+    ' "${1:-/boot/grub/grub.cfg}" 2>/dev/null || true
+}
+
 ensure_grub_boot() {
     [ -f /boot/grub/grub.cfg ] || {
         warn "未找到 /boot/grub/grub.cfg，跳过默认内核校验"
@@ -475,11 +490,7 @@ ensure_grub_boot() {
     # 现读标题的，两个发行版都能解析。那次侬幸进对了，但装了新内核后子菜单第 0 项
     # 会变成新内核 → 引导到错内核。用标题路径则不受索引漂移影响（GRUB 手册：submenu>entry）。
     local path gd
-    path=$(awk -F"'" '
-        /^[[:space:]]*submenu /   { d++; st[d]=$2; next }
-        /^[[:space:]]*menuentry / { if ($2 ~ /bbrv3/) { p=""; for (i=1;i<=d;i++) p=p st[i] ">"; print p $2; found=1; exit } next }
-        /^\}/                     { if (d>0) d-- }
-    ' /boot/grub/grub.cfg 2>/dev/null || true)
+    path=$(vpnmax_grub_find_bbrv3_entry /boot/grub/grub.cfg)
 
     if [ -z "$path" ]; then
         if grep -q 'vmlinuz-.*bbrv3' /boot/grub/grub.cfg 2>/dev/null; then
@@ -611,13 +622,18 @@ apply_smart_bandwidth_tuning() {
     # 自动测速（无交互，失败用默认值）
     if [ -z "$bandwidth" ]; then
         if command -v curl >/dev/null 2>&1; then
-            local dl_bytes dl_mbps
-            dl_bytes=$(curl -sLo /dev/null -w '%{size_download}' --max-time 10 \
+            local dl_bps dl_mbps
+            # 用 curl 实测的平均速率 %{speed_download}（字节/秒），与下载实际耗时无关。
+            # 旧写法拿下载字节数按「固定耗时 10s」折算，还多除了一个 10000：
+            # 10MB/10s（真实 8 Mbit/s）会算成 800，带宽档永远顶格 → buffer 恒取最大档。
+            dl_bps=$(curl -sLo /dev/null -w '%{speed_download}' --max-time 10 \
                 "https://speed.cloudflare.com/__down?bytes=10000000" 2>/dev/null || true)
-            if [[ "$dl_bytes" =~ ^[0-9]+$ ]] && ((dl_bytes > 1000000)); then
-                dl_mbps=$((dl_bytes * 8 / 10000 / 10)) # 粗估 Mbit/s
+            dl_bps="${dl_bps%.*}"
+            if [[ "$dl_bps" =~ ^[0-9]+$ ]] && ((dl_bps > 125000)); then   # >1 Mbit/s 才采信
+                dl_mbps=$((dl_bps * 8 / 1000000))                        # 字节/秒 → Mbit/s
+                [ "$dl_mbps" -ge 1 ] || dl_mbps=1
                 bandwidth="$dl_mbps"
-                info "自动测速: 约 ${dl_mbps} Mbit/s（10MB 下载）"
+                info "自动测速: 约 ${dl_mbps} Mbit/s（10MB 下载实测）"
             fi
         fi
         [ -z "$bandwidth" ] && bandwidth=1000

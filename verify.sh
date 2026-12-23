@@ -21,7 +21,7 @@ VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
 # 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
 # 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
 # tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
-VPNMAX_BOOT_SHA256="176d3e7be04ae52e982b3d901ac7eb161e6b0184f9468aade3b916b98e208c11"
+VPNMAX_BOOT_SHA256="ec90778df54b1f1687ce1bb9ba75632825f07be1cc870c78a6f239b3cfb68d52"
 # 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
 vpnmax_boot_base_allowed() {
     local b="${1:-}"
@@ -376,10 +376,12 @@ fi
 
 # 2. 进程
 echo "--- 进程检查 ---"
-if pgrep -f sing-box >/dev/null; then
+# -x 按进程名（comm）精确匹配：旧的 -f 写法会被命令行里带 sing-box 字样的无关进程
+# （tail -f /var/log/sing-box.log 等）假命中，和 cleanup/optimize 的 pkill -x 口径保持一致。
+if pgrep -x sing-box >/dev/null; then
     ok "sing-box 进程运行中"
     PASS=$((PASS + 1))
-    pgrep -af sing-box 2>/dev/null | while read -r line; do info "$line"; done || true
+    pgrep -ax sing-box 2>/dev/null | while read -r line; do info "$line"; done || true
 else
     fail "sing-box 进程未运行"
     FAIL=$((FAIL + 1))
@@ -472,7 +474,8 @@ fi
 # 4. Argo
 echo "--- Argo 隧道 ---"
 if [ -f /etc/s-box/argo.log ]; then
-    ARGO_URL=$(grep -ao 'https://[a-z0-9.-]*\.trycloudflare\.com' /etc/s-box/argo.log 2>/dev/null | head -1)
+    # 取最后一条（与 G7 / keepalive 的 get_url 同口径）：日志里若有历史域名，head -1 是旧域名。
+    ARGO_URL=$(grep -ao 'https://[a-z0-9.-]*\.trycloudflare\.com' /etc/s-box/argo.log 2>/dev/null | tail -1)
     if [ -n "$ARGO_URL" ]; then
         ok "Argo 隧道: $ARGO_URL"
         PASS=$((PASS + 1))

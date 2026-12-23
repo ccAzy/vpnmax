@@ -26,7 +26,7 @@ VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
 # 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
 # 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
 # tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
-VPNMAX_BOOT_SHA256="176d3e7be04ae52e982b3d901ac7eb161e6b0184f9468aade3b916b98e208c11"
+VPNMAX_BOOT_SHA256="ec90778df54b1f1687ce1bb9ba75632825f07be1cc870c78a6f239b3cfb68d52"
 # 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
 vpnmax_boot_base_allowed() {
     local b="${1:-}"
@@ -126,6 +126,14 @@ HELP
       *) fail "未知参数: $arg（bash deploy_singbox.sh --help）"; exit 2 ;;
     esac
 done
+
+# RESET_SUB 口径统一：lib/subscription.sh 认 "1" 或 "true"，而本文件的「已部署则跳过」判断
+# 只看 "1"。不归一的话 `RESET_SUB=true bash deploy_singbox.sh` 在已部署机器上会被整段跳过，
+# 轮转根本不发生（两个文件各认一半）。
+case "${RESET_SUB:-0}" in
+1 | true | yes) RESET_SUB=1 ;;
+*) RESET_SUB=0 ;;
+esac
 
 CHECKPOINT="/etc/.vpnmax-singbox"
 MANIFEST="/var/log/vpnmax-singbox-manifest.log"
