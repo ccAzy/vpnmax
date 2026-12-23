@@ -371,20 +371,40 @@ jobs:
             exit 0
           fi
 
-          if [ -f ./publish-markers/x86_64-standard ] && [ -f ./generated-configs/x86_64.config ]; then
-            cp ./generated-configs/x86_64.config ./x86-64.config
-          fi
-          if [ -f ./publish-markers/arm64-standard ] && [ -f ./generated-configs/arm64.config ]; then
-            cp ./generated-configs/arm64.config ./arm64.config
-          fi
-
-          if git diff --quiet -- x86-64.config arm64.config; then
-            echo "Generated configs match current baselines."
-            exit 0
-          fi
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add x86-64.config arm64.config
-          git commit -m "Refresh generated kernel config baselines [skip ci]"
-          git push
+
+          apply_generated_baselines() {
+            if [ -f ./publish-markers/x86_64-standard ] && [ -f ./generated-configs/x86_64.config ]; then
+              cp ./generated-configs/x86_64.config ./x86-64.config
+            fi
+            if [ -f ./publish-markers/arm64-standard ] && [ -f ./generated-configs/arm64.config ]; then
+              cp ./generated-configs/arm64.config ./arm64.config
+            fi
+          }
+
+          # main 可能在本轮构建期间被其它提交推进（2026-12-23 那轮就因此 non-fast-forward
+          # 被拒）。把「套用生成配置 → 提交 → 推送」放进带退避的重试循环：推送失败就丢弃本地
+          # 提交、rebase 到最新 origin/main 后重新套用再提交，最多 3 次。
+          for attempt in 1 2 3; do
+            apply_generated_baselines
+            if git diff --quiet -- x86-64.config arm64.config; then
+              echo "Generated configs match current baselines."
+              exit 0
+            fi
+            git add x86-64.config arm64.config
+            git commit -m "Refresh generated kernel config baselines [skip ci]"
+            if git push origin HEAD:main; then
+              echo "配置基线已推送（第 ${attempt} 次尝试）"
+              exit 0
+            fi
+            echo "::warning::配置基线推送失败，rebase 到最新 origin/main 后重试（第 ${attempt} 次）"
+            git reset --hard HEAD~1
+            if ! git pull --rebase --autostash origin main; then
+              git rebase --abort || true
+              git reset --hard origin/main || true
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::配置基线回写推送失败（已重试 3 次）"
+          exit 1

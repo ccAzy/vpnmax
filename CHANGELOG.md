@@ -86,9 +86,20 @@
 | `LC_ALL=C.UTF-8 bats tests/` | **36/36** 通过 |
 | `bash -n vendor/sb.sh` | 通过 |
 
-> 迁移提示：本提交之前的 Release（含正在构建的 7.4 标签）没有 `SHA256SUMS`。
-> 要么等下一个由新工作流构建的版本，要么显式 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1`
-> 重试并在清单中留痕；下一次内核版本的自发布将自动带 `SHA256SUMS`。
+> 迁移提示：本提交之前的 Release 没有 `SHA256SUMS`。7.4.0 的 4 个标签
+> （`x86_64-7.4.0`、`x86_64-7.4.0-max`、`arm64-7.4.0`、`arm64-7.4.0-max`）已由旧工作流
+> 编完、发布时未带清单，事后按同一格式回填（全部 `linux-*.deb` + 本架构 `.config`，
+> 取自 Release 资产 digest，并实际下载抽查 `.deb`/`.config` 哈希一致）；更早的 7.3.x
+> 标签仍无清单，只能显式 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1` 重试并在清单中留痕。
+> 下一次内核版本的自发布将自动带 `SHA256SUMS`。
+
+### 7.4.0 发布后补记（2026-12-23 晚间）
+
+- `update-config-baseline` 在并行推送期间 `git push` 被 non-fast-forward 拒绝，
+  7.4.0 的生成配置未回写。已用本轮 artifact `config-*-standard-7.4.0` 手工提交
+  `x86-64.config` / `arm64.config`（`Refresh generated kernel config baselines [skip ci]`），
+  与工作流原逻辑一致。该 job 改为「套用 → 提交 → 推送」带退避重试 3 次：失败即
+  `reset --hard HEAD~1`、`pull --rebase origin main` 后重新套用并提交。
 
 ## 2026-11-17 — HY2 连不上的根因：订阅里写死 `insecure=0`，而证书是自签且无 SAN
 
