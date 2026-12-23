@@ -24,8 +24,8 @@ description: >
 ## 核心安全设计（相对 ACVPN 的关键差异）
 
 1. **独立防火墙链**：所有 vpnmax 规则收敛到 `VPNMAX_ANTIPROBE`（filter INPUT）+ `VPNMAX_PORTHOP`（nat PREROUTING）命名链，主链仅一条跳转（`-I INPUT 1 -j VPNMAX_ANTIPROBE`）。重跑/卸载只 `-F/-X` 自己的链，绝不用 `limit: above`/`#conn` 全局匹配删 INPUT 规则 → 保护 fail2ban/Docker 等第三方规则。
-2. **外部脚本锁定**：sb.sh 固定 commit `5001e76efc9e15eac1f8ff33a0b389172e331e1d` + SHA256 `65113dd45eba3bb377e71e89f01d77d84537757771802898acc6e60f36bf06be`，失败即中止。
-3. **内核校验和＝尽力而为（不阻断）**：上游 release 提供 `SHA256SUMS` 就比对，**没有或对不上只告警**，不影响安装。上游（`byJoey/Actions-bbr-v3` → `ccAzy` fork → 本仓 release）都不产出校验和，所以不把它当门禁——2026-09-23 拍板：默认信任上游，不为其维护哈希资产。
+2. **外部脚本锁定**：sb.sh 固定 commit `5001e76efc9e15eac1f8ff33a0b389172e331e1d` + 当前 `SB_SHA256`（以 `deploy_singbox.sh` 常量为准，本页不重复抄哈希以免漂移）；原版与 Argo 补丁版双哈希都由 `tools/check-lib-integrity.py` R7a 校验，失败即中止。
+3. **内核校验和＝硬门禁**：本仓 Release 工作流为每个标签生成并上传 `SHA256SUMS`（全部 `.deb` + `.config`）；`install_bbrv3` 在缺少清单、清单缺该包或摘要不一致时**拒绝 `dpkg -i`**。迁移期旧 Release 无清单须显式 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1`（会写审计告警）。
 4. **核心/可选失败语义**：`install_singbox_yg`/`setup_subscription`/`start_argo` 失败记入 `DEPLOY_OK=false`，未完全成功不写 `/etc/.vpnmax-singbox`。
 5. **精确进程清理**：busybox 按监听端口定位 PID 停止，不 `pkill -x busybox` 杀全局。
 6. **默认不启用防火墙**：`VMESS_LOCK` 默认 `off`（明文 VMess 端口公网直连，适合密钥登录+关闭密码登录、无多余暴露面的节点全通场景）。需要防主动探测时设 `VMESS_LOCK=on`（明文 VMess 公网 DROP，仅 Argo 回环可达）。
@@ -34,8 +34,8 @@ description: >
 9. **conntrack 协同调优**：`nf_conntrack_max` 按内存分级，并在模块支持时同步 hashsize，避免只增大表上限而放大桶冲突。
 10. **iptables 持久化双保险**：端口跳跃/防探测规则除 netfilter-persistent 外，额外落盘 `/etc/iptables/rules.v4|v6` 并注册 `vpnmax-netfilter-restore.service`（network-pre.target 前恢复），防重启后 `VPNMAX_*` 链丢失。
 11. **Argo 保活 v3**：flock 互斥 + 进程口径统一（`cloudflared+tunnel+--url`）+ cloudflared 路径自动探测 + 翻动检测冷却（防域名无限漂移）；纯单引号 heredoc 直写，消除 bash -c 双层转义风险。
-12. **sb.sh 哈希复审**：重跑时即使 sb 存在也校验哈希（原版或补丁白名单 `SB_PATCH_MARKER`），不在可信集合则重新下载。
-13. **IPv4 锁定（入口+出口）**：入口IP（订阅 `server:`）走 `SB 15-1` 切换最稳（`sb` 管理 `server_ip.log`）；出口 `route.rules[].strategy / dns / outbounds direct/socks.domain_strategy` 仅 `--force` 时原子 `jq` 改 `ipv4_only`（带备份校验），平时 `verify.sh` 只读告警，不再每次强写库。
+12. **sb.sh 哈希复审**：重跑时即使 sb 存在也校验哈希（只信任当前 `SB_SHA256` 与 `SB_ARGO_PATCHED_SHA256` 两个常量；`SB_PATCH_MARKER` 仅作审计，不再作为可信白名单），不在可信集合则重新下载。
+13. **IPv4 锁定（入口+出口）**：入口IP（订阅 `server:`）走 `SB 15-1` 切换；出口 `route`/`dns`/`outbounds` 的 strategy 在部署流程中幂等对齐为 `prefer_ipv4`（`jq` 原子写带备份），`verify.sh` 只读校验并告警。
 14. **gai/legacy 兼容**：`gai.conf precedence ::ffff:0:0/96 100` 去重单行幂等，`sing-box 1.12+ legacy` 前置 `Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true` 防 `FATAL` 重启风暴。
 
 ## 部署流程（从第一步开始）
@@ -65,7 +65,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ccAzy/vpnmax/main/deploy_opt
 自动完成：
 
 1. 清理旧 sing-box 残留（保留已部署的 /etc/s-box）
-2. 安装 BBRv3 内核（校验和尽力而为：上游有就比对，缺失只告警）
+2. 安装 BBRv3 内核（强制校验 Release 的 `SHA256SUMS`，缺失/不匹配拒绝安装；迁移期例外须显式 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1`）
 3. 应用网络优化（TCP/UDP 缓冲、BBR/fq、所有 RX/TX 队列的 RPS/XPS、ethtool，按内存分级防 OOM）
 4. 提升系统资源限制（nofile/nproc）
 5. 校验 GRUB 默认引导新内核
@@ -77,7 +77,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ccAzy/vpnmax/main/deploy_opt
 > - `--dry-run` 预览不执行
 > - `VERSION_PIN=x.y.z` 锁定 BBRv3 版本
 >
-> 校验和策略：上游 release 有 `SHA256SUMS` 就比对，**没有就跳过（只告警）**，不阻断安装。
+> 校验和策略：Release 必须带 `SHA256SUMS`；缺失、无该包条目或摘要不匹配都**拒绝安装**（不会执行 `dpkg -i`）。例外仅 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1`（审计告警，不推荐）。
 
 ### 第 2 步：部署 sing-box（重启后）
 

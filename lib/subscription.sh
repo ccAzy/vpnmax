@@ -19,7 +19,12 @@ vpnmax_new_subtoken() {
 }
 # 私钥/订阅凭证统一 0600（默认 umask 下 echo 重定向会落成 644）
 ensure_sub_perms() {
-    chmod 600 /etc/s-box/private.key /etc/s-box/subtoken.log /etc/s-box/subport.log 2>/dev/null || true
+    # sb.json/sb10.json/sb11.json 含 UUID 与 Reality 私钥；argo.log 含隧道域名。
+    # 之前只锁了 private.key/subtoken.log/subport.log，sb*.json 按默认 umask 是 644。
+    chmod 700 /etc/s-box 2>/dev/null || true
+    chmod 600 /etc/s-box/private.key /etc/s-box/subtoken.log /etc/s-box/subport.log \
+        /etc/s-box/sb.json /etc/s-box/sb10.json /etc/s-box/sb11.json \
+        /etc/s-box/argo.log 2>/dev/null || true
     chmod 644 /etc/s-box/cert.pem /etc/s-box/public.key 2>/dev/null || true
 }
 
@@ -135,7 +140,8 @@ ensure_sub_httpd() {
         return 1
     }
     if ! $DRY_RUN; then
-        # 回环绑定：订阅 HTTP 只听 127.0.0.1（busybox -p 支持 [IP:]PORT 写法），扫段拖链直接断
+        # 注意：订阅 HTTP 必须监听公网（`-p PORT` 不带地址），订阅链接印的是公网 IP；
+        # 只绑 127.0.0.1 会导致外部客户端 ConnectionRefused（见下方启动分支的实测注释）。
         {
             crontab -l 2>/dev/null | grep -vE 'busybox httpd.*(/root/websbox|subport.log)'
             echo "@reboot sleep 10 && /bin/bash -c \"busybox httpd -f -p ${port} -h /root/websbox > /dev/null 2>&1 &\""

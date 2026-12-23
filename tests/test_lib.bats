@@ -217,3 +217,45 @@ EOF
   ! grep -q 'read_text(encoding="utf-8")' tools/check-lib-integrity.py
   rm -rf "$d"
 }
+
+@test "入口内嵌引导信任锚与 lib/boot.sh 的 BOOT_SHA256 一致（R7c）" {
+  boot_hash=$(grep -m1 '^BOOT_SHA256=' lib/boot.sh | cut -d'"' -f2)
+  [ -n "$boot_hash" ]
+  for s in bootstrap.sh deploy_optimize.sh deploy_singbox.sh cleanup.sh verify.sh; do
+    got=$(grep -m1 '^VPNMAX_BOOT_SHA256=' "$s" | cut -d'"' -f2)
+    [ "$got" = "$boot_hash" ] || {
+      echo "$s 信任锚不一致: ${got:-缺失} vs $boot_hash"
+      false
+    }
+  done
+}
+
+@test "引导源白名单拒绝 http/越界路径，接受精确自家 https 源" {
+  run bash -c '
+    source lib/boot.sh
+    vpnmax_url_allowed "https://raw.githubusercontent.com/ccAzy/vpnmax/main" || exit 1
+    vpnmax_url_allowed "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main" || exit 1
+    vpnmax_url_allowed "http://raw.githubusercontent.com/ccAzy/vpnmax/main" && exit 1
+    vpnmax_url_allowed "https://raw.githubusercontent.com/ccAzy/vpnmax-evil/main" && exit 1
+    vpnmax_url_allowed "https://raw.githubusercontent.com/ccAzy/vpnmax/../evil" && exit 1
+    vpnmax_url_allowed "https://evil.example/ccAzy/vpnmax/main" && exit 1
+    exit 0
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "systemd drop-in 写入按 key 合并，不覆盖 LimitNOFILE" {
+  d=$(mktemp -d)
+  mkdir -p "$d/sing-box.service.d"
+  printf '[Service]\nLimitNOFILE=1048576\n' >"$d/sing-box.service.d/99-vpnmax.conf"
+  run env VPNMAX_SYSTEMD_DIR="$d" bash -c 'source lib/common.sh; vpnmax_systemd_dropin_set sing-box Environment ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true'
+  [ "$status" -eq 0 ]
+  grep -q '^LimitNOFILE=1048576$' "$d/sing-box.service.d/99-vpnmax.conf"
+  grep -q '^Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true$' "$d/sing-box.service.d/99-vpnmax.conf"
+  run env VPNMAX_SYSTEMD_DIR="$d" bash -c 'source lib/common.sh; vpnmax_systemd_dropin_set sing-box LimitNOFILE 2048'
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^LimitNOFILE=' "$d/sing-box.service.d/99-vpnmax.conf")" -eq 1 ]
+  grep -q '^LimitNOFILE=2048$' "$d/sing-box.service.d/99-vpnmax.conf"
+  grep -q '^Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true$' "$d/sing-box.service.d/99-vpnmax.conf"
+  rm -rf "$d"
+}

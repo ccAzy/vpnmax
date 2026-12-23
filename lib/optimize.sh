@@ -111,32 +111,45 @@ install_bbrv3() {
     }
 
     info "下载 BBRv3... ($(basename "$DOWNLOAD_URL"))"
-    vpnmax_download "$DOWNLOAD_URL" /tmp/bbrv3.deb || return 1
+    # 私有临时目录（0700）：不再用可被本地用户预置符号链接的固定 /tmp/bbrv3.deb。
+    if [ -z "${BBR_TMPDIR:-}" ]; then
+        BBR_TMPDIR=$(mktemp -d /tmp/vpnmax-bbr.XXXXXX) || {
+            fail "无法创建内核下载临时目录"
+            return 1
+        }
+        chmod 700 "$BBR_TMPDIR" 2>/dev/null || true
+    fi
+    local _deb="$BBR_TMPDIR/linux-image.deb" _sums="$BBR_TMPDIR/SHA256SUMS"
+    vpnmax_download "$DOWNLOAD_URL" "$_deb" || return 1
 
-    # ── 校验和：尽力而为，绝不阻断 ──
-    # 上游（byJoey/Actions-bbr-v3 → ccAzy fork → 本仓 release）都不产出 SHA256SUMS。
-    # 原先把它设为强制 → 必然中止、内核永远装不上。2026-09-23 拍板：默认信任上游，
-    # 降级为「有就比对、没有或对不上只告警」，不阻断安装，也不需要任何人维护哈希。
+    # ── 校验和：硬门禁 ──
+    # Release 工作流会随每个 .deb 一同上传 SHA256SUMS。缺少清单、清单里没有本包、
+    # 或摘要不一致都拒绝 dpkg -i（root 安装内核不能“只告警继续”）。
+    # 迁移期例外：旧 Release 没有清单时，必须显式设置 VPNMAX_ALLOW_UNVERIFIED_KERNEL=1
+    # 才允许继续，并在日志里留痕。
     local pkg_name sha_url expected actual
     pkg_name=$(basename "$DOWNLOAD_URL")
     sha_url="$(dirname "$DOWNLOAD_URL")/SHA256SUMS"
-    actual=$(sha256sum /tmp/bbrv3.deb 2>/dev/null | awk '{print $1}' || true)
-    if curl -fsSL -H "$UA" --retry 1 --max-time 15 -o /tmp/bbrv3.sha256 "$sha_url" 2>/dev/null && [ -s /tmp/bbrv3.sha256 ]; then
-        expected=$(awk -v f="$pkg_name" '$2 == f || $2 == "*" f {print $1; exit}' /tmp/bbrv3.sha256 2>/dev/null || true)
-        if [ -n "$expected" ] && [ "$expected" = "$actual" ]; then
-            ok "SHA256 校验通过 ($actual)"
-        else
-            warn "SHA256 未通过比对（expected=${expected:-无} actual=${actual:-无}）—— 按既定策略继续安装"
-        fi
+    actual=$(sha256sum "$_deb" 2>/dev/null | awk '{print $1}' || true)
+    expected=""
+    if curl -fsSL -H "$UA" --retry 1 --connect-timeout 10 --max-time 30 -o "$_sums" "$sha_url" 2>/dev/null && [ -s "$_sums" ]; then
+        expected=$(awk -v f="$pkg_name" '$2 == f || $2 == "*" f {print $1; exit}' "$_sums" 2>/dev/null || true)
+    fi
+    if [ -n "$expected" ] && [ -n "$actual" ] && [ "$expected" = "$actual" ]; then
+        ok "SHA256 校验通过 ($actual)"
+    elif [ "${VPNMAX_ALLOW_UNVERIFIED_KERNEL:-0}" = "1" ]; then
+        warn "SHA256 未通过（expected=${expected:-缺失} actual=${actual:-空}）—— 已显式设置 VPNMAX_ALLOW_UNVERIFIED_KERNEL=1，按迁移期例外继续"
+        manifest "SECURITY WARNING: unverified kernel allowed by VPNMAX_ALLOW_UNVERIFIED_KERNEL=1 pkg=$pkg_name expected=${expected:-none} actual=${actual:-none}"
     else
-        # 上游 release 确实不带校验文件，这是常态不是本次的问题
-        note "上游未提供 SHA256SUMS（常态）—— 跳过校验，继续安装"
+        fail "BBRv3 内核校验失败：期望 ${expected:-缺失} 实得 ${actual:-空}（SHA256SUMS: $sha_url）"
+        info "拒绝安装未校验内核。若这是尚未补 SHA256SUMS 的旧 Release，可显式 VPNMAX_ALLOW_UNVERIFIED_KERNEL=1 重试。"
+        return 1
     fi
     manifest "BBRv3 $pkg_name sha256=${actual:-unknown} url=$DOWNLOAD_URL"
 
-    if ! run dpkg -i /tmp/bbrv3.deb; then
+    if ! run dpkg -i "$_deb"; then
         run apt-get install -f -y -qq || true
-        run dpkg -i /tmp/bbrv3.deb || {
+        run dpkg -i "$_deb" || {
             fail "BBRv3 安装失败"
             return 1
         }
@@ -167,7 +180,7 @@ install_bbrv3() {
         fi
         vpnmax_grub_update || warn "GRUB 菜单可能未更新（已备份，见 \$BAK_DIR/grub-*）"
     fi
-    rm -f /tmp/bbrv3.deb
+    rm -f "$_deb" "$_sums" 2>/dev/null || true
     ok "BBRv3 已安装（重启后生效）"
 }
 

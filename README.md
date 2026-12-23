@@ -105,7 +105,10 @@ bash deploy_optimize.sh --dry-run
 bash deploy_optimize.sh VERSION_PIN=x.y.z
 ```
 
-内核下载失败、SHA256 校验失败或校验文件缺失时，脚本会停止，不会强行安装。
+内核下载失败、Release 缺少 `SHA256SUMS`、清单中没有该 `.deb` 或摘要不匹配时，脚本会停止，
+**不会** `dpkg -i` 未校验的内核。Release 工作流会为每个标签生成并上传 `SHA256SUMS`
+（覆盖该标签全部 `.deb` 与 `.config`）。迁移期旧 Release 尚无清单时，只有显式设置
+`VPNMAX_ALLOW_UNVERIFIED_KERNEL=1` 才允许继续，并会写审计告警。
 
 ### 3. 重启后部署 sing-box
 
@@ -202,6 +205,7 @@ journalctl -u vpnmax-net-tuning.service --no-pager
 /var/log/vpnmax-optimize.log
 /var/log/vpnmax-optimize-manifest.log
 /var/log/vpnmax-singbox-manifest.log
+/var/log/vpnmax-sbfeed.log        # sb 交互诊断日志：已脱敏(UUID/节点链接/token URL)、权限 0600
 ```
 
 ---
@@ -250,9 +254,11 @@ RESET_SUB=1 bash deploy_singbox.sh
 deploy / optimize / cleanup 共用同一把锁 —— 「部署跑到一半被清理」是最危险的组合。
 进程被强杀后残留的锁会在下次运行时自动接管，不需要手动删文件。
 
-**网络兜底**：`lib/` 自举与第三方二进制下载都按白名单在 `raw.githubusercontent.com`
-与 `cdn.jsdelivr.net` 之间自动回落；下载带 `--connect-timeout`，网络不通时 20 秒内给出
-明确结论，不会让终端长时间无输出地干等。
+**网络兜底**：单文件运行时，入口脚本用**内嵌的 `VPNMAX_BOOT_SHA256`** 校验下载的 `boot.sh`
+（只接受 `raw.githubusercontent.com/ccAzy/vpnmax/<ref>` 与 `cdn.jsdelivr.net/gh/ccAzy/vpnmax@<ref>`
+两种 https 形态，禁止 http/`..`/前缀拼接），通过后才 `source`；`lib/` 与第三方二进制的
+后续下载同样走严格白名单并在 `raw.githubusercontent.com` 与 `cdn.jsdelivr.net` 之间回落。
+下载带 `--connect-timeout`，网络不通时 20 秒内给出明确结论，不会让终端长时间无输出地干等。
 
 ---
 
@@ -340,7 +346,7 @@ bash cleanup.sh
 卸载后即回到干净状态，可直接部署你自己的面板（3x-ui、marzban 等）。卸载清单：
 
 - 服务：sing-box / sb / xr / cloudflared / 网络调优 / iptables 恢复 unit（含 drop-in 注入的环境变量，不会污染你自建的同名服务）
-- 文件：`/etc/s-box`（含 sing-box 二进制、证书私钥、sb.json）、`/usr/bin/sb`、`/root/websbox`、保活/调优脚本、`/var/log/vpnmax-*.log` 全部审计日志（不留 IP/token 痕迹）
+- 文件：`/etc/s-box`（含 sing-box 二进制、证书私钥、sb.json）、`/usr/bin/sb`、`/root/websbox`、保活/调优脚本、`/var/log/vpnmax-*.log` 全部日志（sbfeed 日志已脱敏且 0600，其余仅留版本/哈希/来源，不记 token）
 - 防火墙：`VPNMAX_*` 独立链 + 端口跳跃 DNAT + sysctl 加固文件；不碰 fail2ban/Docker 等第三方规则
 - 定时任务：仅删 vpnmax/sb 自己的 crontab 条目
 
@@ -428,7 +434,7 @@ curl -v http://127.0.0.1:订阅端口/token/clmi.yaml
 ## 架构原则：鱼缸论（ frozen vs 活水）
 
 - **冻结层（鱼缸造景， ours，可回滚）**：`vendor/sb.sh`（pin 死）、BBRv3 补丁（pin 在**仓库根** `patches/`）、内核配置基线（**仓库根** `x86-64.config` / `arm64.config`）、本仓全部脚本逻辑。只在我们主动决定时才 re-pin，任何时候能回滚。
-- **活水层（大厂维护，拿现成的）**：sing-box / cloudflared / WARP 客户端——官方有专业团队编译维护，比我们自己编更稳；部署时从官方取（版本 pin + 校验），绝不自建编译。
+- **活水层（大厂维护，拿现成的）**：sing-box / cloudflared / WARP 客户端——官方有专业团队编译维护，比我们自己编更稳；部署时从官方取并做 **SHA256 硬校验**（cloudflared = 版本 pin + 内置双架构摘要；sing-box 内核 = GitHub Release API 官方 digest 或 `VPNMAX_SINGBOX_SHA256_*` 覆盖；geoip/geosite = MetaCubeX Release 官方 digest），校验失败拒绝安装，绝不自建编译。
 - **内核是例外中的例外**：BBRv3 补丁不在主线内核里，官方不出货——流水线每天拉 kernel.org 最新版 + 打我们冻结在根目录 `patches/` 的补丁，正好是“活水底料 + 冻结配方”。哪天主线自带 BBRv3，流水线即可退役。
 
 ## 感谢

@@ -113,7 +113,8 @@ ensure_argo_extra_applied() {
         note "cloudflared 缺失，跳过对齐"
         return 0
     }
-    pkill -x cloudflared 2>/dev/null || true
+    # 只杀临时隧道（cloudflared tunnel --url），不误伤固定隧道或同机其他 cloudflared。
+    pkill -f 'cloudflared.*tunnel.*--url' 2>/dev/null || true
     sleep 3
     # 数组传参：want_run 已过白名单（仅 --flag 与安全值），杜绝无引号拼接注入
     local -a want_arr=()
@@ -190,8 +191,16 @@ restart_tunnel() {
 
 refresh_sub() {
     # 目标 sb 子进程前先记差集：只杀本次产生的 sb，不误伤同机手动开的 sb 面板
+    local _sb_before _sb_after _sb_p
+    _sb_before=$(pgrep -f 'bash /usr/bin/sb' 2>/dev/null | sort -n | tr '\n' ' ' || true)
     printf '9\n1\n0\n0\n0\n' | timeout 30 bash /usr/bin/sb >/dev/null 2>&1 || true
-    pkill -9 -f 'bash /usr/bin/sb' 2>/dev/null || true
+    _sb_after=$(pgrep -f 'bash /usr/bin/sb' 2>/dev/null | sort -n | tr '\n' ' ' || true)
+    for _sb_p in $_sb_after; do
+        case " $_sb_before " in
+        *" $_sb_p "*) ;;
+        *) kill -9 "$_sb_p" 2>/dev/null || true ;;
+        esac
+    done
 }
 
 # 翻动检测：连续重连次数记录到 STATE，超阈值进入冷却并写标记（供外部监控），返回 1 表示"应停止重启"

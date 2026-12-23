@@ -34,7 +34,13 @@ VPNMAX_CFWARP_SHA256="7ebb2eba5c230d22643cdc77fdea0163877abcb0b5dde22b6b227f4752
 # 需要冻结时用环境变量钉住，例如 VPNMAX_SINGBOX_PIN=1.14.4 bash deploy_singbox.sh
 # 是否"能用"不由版本号决定，由装完后的 sing-box check 实际解析配置决定（见 lib/singbox.sh）
 VPNMAX_SINGBOX_PIN="${VPNMAX_SINGBOX_PIN-}"
+# 可选：为 pinned/固定版本显式覆盖内核 tar.gz 的 SHA256；留空则用 GitHub Release API 的官方 digest。
+VPNMAX_SINGBOX_SHA256_AMD64="${VPNMAX_SINGBOX_SHA256_AMD64:-}"
+VPNMAX_SINGBOX_SHA256_ARM64="${VPNMAX_SINGBOX_SHA256_ARM64:-}"
 VPNMAX_CLOUDFLARED_PIN="2026.8.3"
+# cloudflared 2026.8.3 官方发布资产（GitHub API digest）的 SHA256；换 pin 必须同步重算。
+VPNMAX_CLOUDFLARED_SHA256_AMD64="f29324fe934d1e100617484c78deef803c4dc2cd351d645bbde42e96b4fccc5e"
+VPNMAX_CLOUDFLARED_SHA256_ARM64="4bcfd35521a7cbc545ebfd5d57334a71ee180e2a64874981f374c81472118391"
 VPNMAX_SBWPPH_COMMIT="9e8b710c191d0cfd43f50f3d35d11b5ff0c314bc"
 VPNMAX_SBWPPH_SHA_AMD64="93c7c5d7cb2c82cef44de782ae030b5f8fdb15038e3e95662e451bce7d3ee531"
 VPNMAX_SBWPPH_SHA_ARM64="4a8f0419e4b848b99017128d532bd760f6daa4a7b0bc9f59ff166105db5c6e33"
@@ -63,6 +69,49 @@ red "$_label 校验不通过（与 pin 的 SHA256 不一致），已丢弃"; rm 
 fi
 green "$_label 已校验通过（SHA256 与 pin 一致）"
 return 0
+}
+
+# 从 GitHub Release API 取某资产的官方 SHA256 digest（GitHub 对已上传资产计算并返回 "sha256:<hex>"）。
+# 用于无法静态 pin 版本号/摘要的活水资产：sing-box 内核（跟随 latest）与 MetaCubeX geo 数据（latest）。
+vpnmax_github_asset_digest(){ # <repo> <tag|latest> <asset_name>
+local _repo="$1" _tag="$2" _asset="$3" _url _json _digest
+if [ "$_tag" = "latest" ]; then
+    _url="https://api.github.com/repos/$_repo/releases/latest"
+else
+    _url="https://api.github.com/repos/$_repo/releases/tags/$_tag"
+fi
+_json=$(curl -fsSL --connect-timeout 10 --max-time 30 -H "Accept: application/vnd.github+json" "$_url" 2>/dev/null) || return 1
+_digest=$(printf '%s' "$_json" | jq -r --arg n "$_asset" '.assets[]? | select(.name == $n) | .digest // empty' 2>/dev/null | head -n 1)
+case "$_digest" in sha256:*) printf '%s\n' "${_digest#sha256:}"; return 0 ;; esac
+return 1
+}
+
+vpnmax_sha256_file(){ # <file> <expected_sha256> <label>
+local _f="$1" _want="$2" _label="$3" _got
+_got=$(sha256sum "$_f" 2>/dev/null | awk '{print $1}')
+if [ -z "$_want" ] || [ -z "$_got" ] || [ "$_got" != "$_want" ]; then
+    red "$_label SHA256 校验失败（期望 ${_want:-无} 实得 ${_got:-无}）"
+    return 1
+fi
+green "$_label SHA256 校验通过（$_got）"
+return 0
+}
+
+# sing-box 内核 tar.gz：优先用显式覆盖的 SHA256（VPNMAX_SINGBOX_SHA256_*），否则取 GitHub API digest。
+vpnmax_verify_singbox_core(){ # <version> <asset_tar_name>
+local _ver="$1" _asset="$2" _want="" _file="/etc/s-box/sing-box.tar.gz"
+case "$(uname -m)" in
+    x86_64) _want="${VPNMAX_SINGBOX_SHA256_AMD64:-}" ;;
+    aarch64|arm64) _want="${VPNMAX_SINGBOX_SHA256_ARM64:-}" ;;
+esac
+if [ -z "$_want" ]; then
+    _want=$(vpnmax_github_asset_digest "SagerNet/sing-box" "v$_ver" "$_asset" || true)
+fi
+if [ -z "$_want" ]; then
+    red "无法取得 sing-box $_ver 的官方 SHA256（GitHub API 无 digest 或被限流）；拒绝安装未校验内核"
+    return 1
+fi
+vpnmax_sha256_file "$_file" "$_want" "sing-box $_ver"
 }
 
 # acme.sh / CFwarp.sh 统一入口：vendor 本地 → pin commit + 校验 → 中止
@@ -335,6 +384,11 @@ sbcore='1.10.7'
 fi
 sbname="sing-box-$sbcore-linux-$cpu"
 curl -fL -o /etc/s-box/sing-box.tar.gz  -# --retry 2 https://github.com/SagerNet/sing-box/releases/download/v$sbcore/$sbname.tar.gz
+if [[ -s '/etc/s-box/sing-box.tar.gz' ]] && ! vpnmax_verify_singbox_core "$sbcore" "$sbname.tar.gz"; then
+red "sing-box 内核 SHA256 校验失败，已删除下载物并中止（不安装未校验内核）"
+rm -f /etc/s-box/sing-box.tar.gz
+exit 1
+fi
 # vpnmax: pin 版拉取失败时【拒绝】回退 latest。
 # 原因：本脚本生成的是 1.13 时代的旧 DNS server 格式，而 sing-box 1.14.0 已删除该格式。
 # 回退 latest 会得到「新内核 + 旧配置」→ 配置解析失败、服务起不来，且用户看到的是
@@ -2521,18 +2575,23 @@ fi
 
 cloudflaredargo(){
 if [ ! -e /etc/s-box/cloudflared ]; then
+local _cf_sha=""
 case $(uname -m) in
-aarch64) cpu=arm64;;
-x86_64) cpu=amd64;;
+aarch64) cpu=arm64; _cf_sha="$VPNMAX_CLOUDFLARED_SHA256_ARM64";;
+x86_64) cpu=amd64; _cf_sha="$VPNMAX_CLOUDFLARED_SHA256_AMD64";;
+*) red "不支持的架构 $(uname -m)，无法安装 cloudflared"; return 1;;
 esac
-# vpnmax: 版本 pin（与 verify.sh 的 G6 断言保持一致）；pin 拉不到才告警回退 latest
-if [ -n "$VPNMAX_CLOUDFLARED_PIN" ]; then
-yellow "vpnmax: 使用 pin 版本 cloudflared $VPNMAX_CLOUDFLARED_PIN"
-curl -fL -o /etc/s-box/cloudflared -# --retry 2 "https://github.com/cloudflare/cloudflared/releases/download/$VPNMAX_CLOUDFLARED_PIN/cloudflared-linux-$cpu"
+# vpnmax: 版本 pin + SHA256 硬校验；不再「pin 失败就回退上游 latest」（未校验二进制）
+if [ -z "$VPNMAX_CLOUDFLARED_PIN" ] || [ -z "$_cf_sha" ]; then
+red "cloudflared pin 版本或对应 SHA256 缺失，拒绝安装未校验二进制"
+return 1
 fi
-if [[ ! -s /etc/s-box/cloudflared ]]; then
-red "cloudflared pin 版拉取失败，回退上游 latest"
-curl -fL -o /etc/s-box/cloudflared -# --retry 2 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cpu"
+yellow "vpnmax: 使用 pin 版本 cloudflared $VPNMAX_CLOUDFLARED_PIN（校验 SHA256）"
+rm -f /etc/s-box/cloudflared
+curl -fL -o /etc/s-box/cloudflared -# --retry 2 "https://github.com/cloudflare/cloudflared/releases/download/$VPNMAX_CLOUDFLARED_PIN/cloudflared-linux-$cpu"
+if ! vpnmax_sha256_file /etc/s-box/cloudflared "$_cf_sha" "cloudflared $VPNMAX_CLOUDFLARED_PIN ($cpu)"; then
+rm -f /etc/s-box/cloudflared
+return 1
 fi
 chmod +x /etc/s-box/cloudflared
 fi
@@ -2689,8 +2748,17 @@ private_key=$(echo "$key_pair" | awk '/PrivateKey/ {print $2}' | tr -d '"')
 public_key=$(echo "$key_pair" | awk '/PublicKey/ {print $2}' | tr -d '"')
 echo "$public_key" > /etc/s-box/public.key
 short_id=$(/etc/s-box/sing-box generate rand --hex 4)
-wget -q -O /root/geoip.db https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.db
-wget -q -O /root/geosite.db https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.db
+for _vpnmax_geo in geoip geosite; do
+  _vpnmax_geo_file="/root/${_vpnmax_geo}.db"
+  rm -f "$_vpnmax_geo_file"
+  wget -q -O "$_vpnmax_geo_file" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/${_vpnmax_geo}.db" || true
+  _vpnmax_geo_want=$(vpnmax_github_asset_digest "MetaCubeX/meta-rules-dat" "latest" "${_vpnmax_geo}.db" || true)
+  if [ ! -s "$_vpnmax_geo_file" ] || ! vpnmax_sha256_file "$_vpnmax_geo_file" "$_vpnmax_geo_want" "MetaCubeX ${_vpnmax_geo}.db"; then
+    red "MetaCubeX ${_vpnmax_geo}.db 下载或 SHA256 校验失败，中止安装"
+    rm -f "$_vpnmax_geo_file"
+    exit 1
+  fi
+done
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 green "五、自动生成warp-wireguard出站账户" && sleep 2
 warpwg
@@ -4034,6 +4102,11 @@ if [[ -n $upcore ]]; then
 green "开始下载并更新Sing-box内核……请稍等"
 sbname="sing-box-$upcore-linux-$cpu"
 curl -L -o /etc/s-box/sing-box.tar.gz  -# --retry 2 https://github.com/SagerNet/sing-box/releases/download/v$upcore/$sbname.tar.gz
+if [[ -s /etc/s-box/sing-box.tar.gz ]] && ! vpnmax_verify_singbox_core "$upcore" "$sbname.tar.gz"; then
+rm -f /etc/s-box/sing-box.tar.gz
+red "sing-box 内核 SHA256 校验失败，中止更新（可用 VPNMAX_SINGBOX_SHA256_AMD64/ARM64 显式指定官方摘要）"
+return 1
+fi
 if [[ -f '/etc/s-box/sing-box.tar.gz' ]]; then
 tar xzf /etc/s-box/sing-box.tar.gz -C /etc/s-box
 mv /etc/s-box/$sbname/sing-box /etc/s-box

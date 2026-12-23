@@ -181,6 +181,23 @@ else:
     if hashlib.sha256(normalized.encode("utf-8")).hexdigest() != mh.group(1):
         violations.append("R7b BOOT_SHA256 与归一化自哈希不一致（改 boot.sh 必重算）")
 
+# R7c：5 个入口脚本内嵌的引导信任锚必须与 lib/boot.sh 的 BOOT_SHA256 一致。
+# 入口在加载 boot.sh 之前就要用它校验下载物，不能信任下载文件自带的哈希（自证清白）。
+# 改 boot.sh 后除 R7b 自哈希外，还必须把新哈希同步进 5 个入口。
+entry_boot_hashes = {}
+for e in ENTRIES:
+    me = re.search(r'^VPNMAX_BOOT_SHA256="([0-9a-f]{64})"', read(e), re.M)
+    if not me:
+        violations.append(f"R7c {e} 缺少 VPNMAX_BOOT_SHA256 引导信任锚")
+    else:
+        entry_boot_hashes[e] = me.group(1)
+if mh and mh.group(1) and entry_boot_hashes:
+    stale = [e for e, h in entry_boot_hashes.items() if h != mh.group(1)]
+    if stale:
+        violations.append(
+            "R7c 入口引导信任锚与 lib/boot.sh BOOT_SHA256 不一致: " + ", ".join(stale)
+        )
+
 # ── 报告（不判失败）：入口脚本里出现、但 lib/本文件都没有定义的标识符 ──
 defined = set()
 for src in list((ROOT / "lib").rglob("*.sh")):
@@ -233,7 +250,7 @@ for e in ENTRIES:
                 continue
             notes.append(f"  {e}:{i + 1} {n}")
 
-print(f"[OK] R1-R7 全部通过：{len(shells)} 个 shell 文件，{len(ENTRIES)} 个入口脚本")
+print(f"[OK] R1-R7c 全部通过：{len(shells)} 个 shell 文件，{len(ENTRIES)} 个入口脚本")
 if notes:
     print(f"\n参考（可能的外部命令调用，未判失败，{len(notes)} 项）：")
     print("\n".join(notes[:15]))

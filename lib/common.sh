@@ -70,29 +70,30 @@ step_elapsed() {
 # 之后每次运行都被自己拒掉（实测踩到）。pidfile + kill -0 没有继承问题，
 # 且进程被杀后残留的陈旧 pidfile 能自愈。
 vpnmax_lock() {
-    # 必须分两条 local：同一条里 bash 会在执行赋值前就展开所有词，
-    # 于是 ${name} 还是旧值（空），锁文件会变成 vpnmax-.pid（SC2318）
     local name="${1:-system}"
     # VPNMAX_LOCK_DIR 可覆盖：测试用临时目录，线上默认 /var/lock
     local lockdir="${VPNMAX_LOCK_DIR:-/var/lock}"
-    local lockfile="$lockdir/vpnmax-${name}.pid" old
+    local lockfile="$lockdir/vpnmax-${name}.pid" old i
     mkdir -p "$lockdir" 2>/dev/null || true
-    if [ -f "$lockfile" ]; then
+    for i in 1 2 3; do
+        # 原子抢锁：noclobber 重定向在目标已存在时失败，避免两个实例同时穿过 check-then-write。
+        if ( set -o noclobber; printf '%s\n' "$$" >"$lockfile" ) 2>/dev/null; then
+            VPNMAX_LOCK_FILE="$lockfile"   # 全局：EXIT trap 触发时局部变量早已出栈
+            trap 'rm -f "${VPNMAX_LOCK_FILE:-}" 2>/dev/null || true' EXIT INT TERM
+            return 0
+        fi
         old=$(tr -cd '0-9' <"$lockfile" 2>/dev/null || true)
         if [ -n "$old" ] && [ "$old" != "$$" ] && kill -0 "$old" 2>/dev/null; then
             fail "另一个 vpnmax 实例正在运行（PID $old，锁：$lockfile）"
             info "等它跑完再执行；若确认该进程已不存在，重跑会自动接管"
             exit 1
         fi
-        rm -f "$lockfile" 2>/dev/null || true   # 陈旧锁，接管
-    fi
-    printf '%s
-' "$$" >"$lockfile" 2>/dev/null || true
-    VPNMAX_LOCK_FILE="$lockfile"   # 全局：EXIT trap 触发时局部变量早已出栈
-    # trap 里必须用全局变量：$lockfile 是 local，函数返回后即消失，
-    # 退出时 trap 引用它会报 "lockfile: unbound variable"（set -u），锁文件删不掉。
-    trap 'rm -f "${VPNMAX_LOCK_FILE:-}" 2>/dev/null || true' EXIT INT TERM
-    return 0
+        # 陈旧锁（空/进程已死）：删掉后重试原子抢锁；可能有竞争者，所以循环有限次。
+        rm -f "$lockfile" 2>/dev/null || true
+        sleep 0.1
+    done
+    fail "无法获取部署锁：$lockfile（可能有并发实例在反复抢锁）"
+    exit 1
 }
 
 # 收尾汇总：几百行输出里的 [!] 会被忽略，这里重列一遍，并区分
@@ -253,6 +254,33 @@ atomic_place() {
     chmod --reference="$target" "$src" 2>/dev/null || true
     chown --reference="$target" "$src" 2>/dev/null || true
     mv -f "$src" "$target"
+}
+
+# systemd drop-in 的 [Service] 键值幂等写入（hardening 与 legacy-env 两个调用方共用）。
+# 旧实现有两处各写 /etc/systemd/system/<svc>.service.d/99-vpnmax.conf：
+#   hardening 只写 LimitNOFILE，singbox 的 legacy 段又用 echo 整文件覆盖（sb/xr 会丢 LimitNOFILE）。
+# 这里按键合并：保留无关行，删除同名旧键，确保 [Service] 头存在，再追加新键，整文件原子替换。
+# VPNMAX_SYSTEMD_DIR 仅测试用；线上默认 /etc/systemd/system。
+vpnmax_systemd_dropin_set() { # <unit> <key> <value>
+    local unit="${1:-}" key="${2:-}" val="${3:-}"
+    local sysdir="${VPNMAX_SYSTEMD_DIR:-/etc/systemd/system}"
+    local dir="$sysdir/${unit}.service.d" file tmp
+    file="$dir/99-vpnmax.conf"
+    [ -n "$unit" ] && [ -n "$key" ] || return 1
+    mkdir -p "$dir" 2>/dev/null || return 1
+    tmp=$(mktemp "${file}.vpnmax.XXXXXX" 2>/dev/null) || return 1
+    if [ -f "$file" ]; then
+        grep -v -- "^${key}=" "$file" >"$tmp" 2>/dev/null || true
+        grep -q '^\[Service\]' "$tmp" 2>/dev/null || printf '[Service]\n' >>"$tmp"
+    else
+        printf '[Service]\n' >"$tmp"
+    fi
+    printf '%s=%s\n' "$key" "$val" >>"$tmp" || {
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    }
+    chmod 0644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$file"
 }
 
 # IPv4 优先（gai.conf）幂等单行。bootstrap 与 deploy_optimize 共用，故收在 common。

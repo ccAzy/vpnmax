@@ -18,7 +18,8 @@ permissions:
 
 concurrency:
   group: bbrv3-kernel-build
-  cancel-in-progress: true
+  # 内核构建约 1.5 小时；新的手动触发/定时运行不应中途取消已在跑的发布构建。
+  cancel-in-progress: false
 
 jobs:
   preflight:
@@ -43,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          raw_version=$(curl -fsSL https://www.kernel.org/finger_banner \
+          raw_version=$(curl -fsSL --connect-timeout 10 --max-time 20 https://www.kernel.org/finger_banner \
             | awk -F: '/latest stable version/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')
           if [ -z "$raw_version" ]; then
             echo "Failed to read latest stable kernel version from kernel.org." >&2
@@ -271,6 +272,29 @@ jobs:
           fi
           find ./kernel -maxdepth 1 -name 'linux-*.deb' -print | sort
 
+      - name: 生成发布校验和 SHA256SUMS
+        # 安装端 install_bbrv3 已改为强制校验：release 没有这份清单或对不上就拒绝 dpkg -i。
+        # 覆盖本标签要发布的全部 .deb 与本架构 .config；max 标签同样会带上自己的 config。
+        if: env.BUILD_NEEDED == 'true'
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          shopt -s nullglob
+          debs=(linux-*.deb)
+          if [ "${#debs[@]}" -eq 0 ]; then
+            echo "::error::未找到 linux-*.deb，无法生成 SHA256SUMS"
+            exit 1
+          fi
+          sha256sum "${debs[@]}" > SHA256SUMS
+          cfg_name="${{ matrix.arch }}-${KERNEL_VERSION}.config"
+          if [ -f "$GITHUB_WORKSPACE/build-configs/$cfg_name" ]; then
+            (cd "$GITHUB_WORKSPACE/build-configs" && sha256sum "$cfg_name") >> "$GITHUB_WORKSPACE/kernel/SHA256SUMS"
+          else
+            echo "::error::未找到最终 config: build-configs/$cfg_name"
+            exit 1
+          fi
+          cat SHA256SUMS
+
       - name: 发布前复查是否已发布
         if: env.BUILD_NEEDED == 'true'
         run: |
@@ -303,6 +327,7 @@ jobs:
           tag_name: ${{ matrix.arch }}-${{ env.KERNEL_VERSION }}${{ matrix.release_suffix }}
           files: |
             ./kernel/linux-*.deb
+            ./kernel/SHA256SUMS
             ./build-configs/${{ matrix.arch }}-${{ env.KERNEL_VERSION }}.config
           body: "带有 ${{ matrix.profile_name }} 的最新内核，适用于 ${{ matrix.arch }} 架构。Compiled & Optimized by Joey."
 

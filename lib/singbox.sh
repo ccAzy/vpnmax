@@ -24,10 +24,21 @@ sb_feed() { # sb_feed <超时秒数> - <<'KEYS'  ... KB: 用 stdin 传入按键
         case " $_before " in *" $_pid "*) ;; *) _new_pids="$_new_pids $_pid" ;; esac
     done
     [ -n "$_new_pids" ] && { for _pid in $_new_pids; do kill -9 "$_pid" 2>/dev/null || true; done; }
-    # 输出追加进诊断日志（去色），失败时便于回溯 sb 到底做了什么/卡在哪
+    # 输出追加进诊断日志（去色 + 脱敏），失败时便于回溯 sb 到底做了什么/卡在哪。
+    # sb 每次调用会打印节点摘要/本地订阅地址（含 UUID/token）：这份日志必须 0600 且先脱敏，
+    # 不能像旧实现那样把原样 stdout 追加到 world-readable 日志里（与 README「不留 token」矛盾）。
     if [ -n "$out" ]; then
-        echo "──[sb_feed t=${secs}] $(date -Is)" >>/var/log/vpnmax-sbfeed.log 2>/dev/null || true
-        printf '%s\n' "$out" | sed -E 's/\x1B\[[0-9;]*[mK]//g' >>/var/log/vpnmax-sbfeed.log 2>/dev/null || true
+        local _sblog="/var/log/vpnmax-sbfeed.log"
+        if [ ! -e "$_sblog" ]; then ( umask 077; : >>"$_sblog" ) 2>/dev/null || true; fi
+        chmod 600 "$_sblog" 2>/dev/null || true
+        {
+            printf '──[sb_feed t=%s] %s\n' "$secs" "$(date -Is)"
+            printf '%s\n' "$out" | sed -E \
+                -e 's/\x1B\[[0-9;]*[mK]//g' \
+                -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g' \
+                -e 's#((vless|vmess|trojan|hysteria2|hy2|tuic|anytls)://)[^[:space:]]+#\1<redacted>#g' \
+                -e 's#(https?://[^[:space:]/]+:[0-9]+)/[A-Za-z0-9_-]{8,64}/[^[:space:]]*#\1/<redacted>/#g'
+        } >>"$_sblog" 2>/dev/null || true
     fi
     printf '%s' "$out" | _sb_console_filter
 }
@@ -405,26 +416,19 @@ ensure_singbox_legacy_env() {
             info "[dry-run] 将写入 $dropin: Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true"
             return 0
         fi
-        mkdir -p "$(dirname "$dropin")" 2>/dev/null || true
-        # 一次性原子写：保留已有内容 → 补 [Service] 头 → 补 LimitNOFILE → 补 Environment
-        {
-            if [ -f "$dropin" ]; then
-                cat "$dropin" 2>/dev/null || true
-                grep -q '^\[' "$dropin" 2>/dev/null || echo "[Service]"
-            else
-                echo "[Service]"
-            fi
-            grep -q "LimitNOFILE" "$dropin" 2>/dev/null || echo "LimitNOFILE=1048576"
-            echo "Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true"
-        } | atomic_write "$dropin" "bak"
-        ok "已注入 sing-box 兼容环境变量 ($dropin)"
-        _dropin_changed=true
+        # 按键合并写同一个 99-vpnmax.conf：保留 hardening 写入的 LimitNOFILE，不再整文件覆盖。
+        vpnmax_systemd_dropin_set sing-box LimitNOFILE 1048576 || true
+        if vpnmax_systemd_dropin_set sing-box Environment "ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true"; then
+            ok "已注入 sing-box 兼容环境变量 ($dropin)"
+            _dropin_changed=true
+        else
+            warn "写入 sing-box legacy 环境变量 drop-in 失败 ($dropin)"
+        fi
         # 兼容 sb/xr 服务也注入（若存在）
         for svc in sb xr; do
             if [ -f "/etc/systemd/system/${svc}.service" ]; then
-                local d="/etc/systemd/system/${svc}.service.d/99-vpnmax.conf"
-                mkdir -p "$(dirname "$d")" 2>/dev/null || true
-                grep -q "ENABLE_DEPRECATED" "$d" 2>/dev/null || echo -e "[Service]\nEnvironment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true" >"$d"
+                vpnmax_systemd_dropin_set "$svc" Environment "ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true" ||
+                    warn "写入 ${svc} legacy 环境变量 drop-in 失败"
             fi
         done
         systemctl daemon-reload 2>/dev/null || true

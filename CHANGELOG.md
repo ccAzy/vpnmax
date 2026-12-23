@@ -1,5 +1,85 @@
 # Changelog
 
+## 2026-12-23 — 全面审计后的供应链/权限/并发加固（P0×3 + P1×6 + 文档/CI 对齐）
+
+### P0-1 单文件自举：入口内嵌信任锚 + 严格白名单
+
+审计发现 5 个入口脚本下载 `lib/boot.sh` 后直接 `source`，既未先过 allowlist，
+也从未调用 `vpnmax_verify_boot`（该函数还是用下载物自带的 `BOOT_SHA256` 自证清白）。
+`VPNMAX_RAW=https://evil...` 或白名单里放行的 `http://` 可 root RCE。修复：
+
+- 5 个入口内嵌 `VPNMAX_BOOT_SHA256`（= `lib/boot.sh` 的归一化自哈希）；下载后先算
+  `sed 's/^BOOT_SHA256=".*"/BOOT_SHA256=""/' | sha256sum` 对比，匹配才落盘/`source`。
+- 删掉 `lib/boot.sh:vpnmax_verify_boot`（自指校验），新增 `vpnmax_url_allowed()`：
+  只接受 `https://raw.githubusercontent.com/ccAzy/vpnmax/<ref>` 与
+  `https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@<ref>`，拒绝 `http://`、`..`、前缀拼接、空白。
+- `tools/check-lib-integrity.py` 新增 **R7c**：强制 5 个入口的信任锚与 `lib/boot.sh`
+  的 `BOOT_SHA256` 一致（改 boot 必同步重算）；`VPNMAX_LIB_REV` bump 到 `2026-12-23.1`。
+
+### P0-2 内核 .deb 校验和从「尽力而为」改为硬门禁
+
+- `.github/workflows/build-bbrv3.yml`：每个标签发布前生成 `SHA256SUMS`（该标签全部
+  `linux-*.deb` + 本架构 `.config`）并随 Release 上传。
+- `lib/optimize.sh:install_bbrv3`：缺少 `SHA256SUMS`、清单无该包、摘要不匹配或实际
+  sha256 为空 → **拒绝 `dpkg -i`**。迁移期旧 Release（无清单）只能显式
+  `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1` 继续，并写 `SECURITY WARNING` 审计记录。
+- 下载目录改为私有 `mktemp -d /tmp/vpnmax-bbr.XXXXXX`（0700），不再使用可被本地用户
+  预置符号链接的固定 `/tmp/bbrv3.deb` / `/tmp/bbrv3.sha256`；EXIT 自动清理。
+- README「SHA256 失败/缺失即停止」现在与实现一致。
+
+### P0-3 `vendor/sb.sh` 运行时下载补上完整性校验
+
+- `cloudflared`：固定 `2026.8.3` 的 amd64/arm64 SHA256（取 GitHub Release API 的官方
+  `digest`）写入常量；下载后 `sha256sum -c` 失败即删并中止。**删掉「pin 失败回退 latest」**。
+- `sing-box` 内核 tar.gz：新增 `vpnmax_verify_singbox_core()`；优先用环境变量
+  `VPNMAX_SINGBOX_SHA256_AMD64/ARM64` 覆盖，否则在运行时取
+  `api.github.com/repos/SagerNet/sing-box/releases/tags/v<ver>` 的官方 asset digest
+  校验；取不到 digest 或摘要不符即拒绝安装/更新（覆盖首次安装菜单与 `upsbcroe` 升级菜单）。
+- `geoip.db` / `geosite.db`：改为下载后取 `MetaCubeX/meta-rules-dat` latest release 的
+  官方 digest 校验；不通过即删并 `exit 1`。
+- 结果：`SB_SHA256` / `SB_ARGO_PATCHED_SHA256` 同步重算（R7a 通过）。
+
+### P1 权限/破坏范围/并发
+
+- **sbfeed 日志脱敏 + 0600**（`lib/singbox.sh`）：写 `/var/log/vpnmax-sbfeed.log` 前把
+  UUID 替换 `<uuid>`、五协议节点 URI 替换 `<redacted>`、`http://IP:port/<token>/...`
+  订阅 URL 脱敏；文件强制 `chmod 600`。README 原先「审计日志不留 token」与旧实现矛盾已修正。
+- **`/etc/s-box` 收紧**（`lib/subscription.sh:ensure_sub_perms`）：目录 700；
+  `private.key/subtoken.log/subport.log/sb.json/sb10.json/sb11.json/argo.log` 600。
+- **并发锁原子化**（`lib/common.sh:vpnmax_lock`）：用 `set -o noclobber` 原子抢锁
+  替换 check-then-write（两个实例可同时穿过旧检查）；陈旧锁删除后有限重试。
+  `deploy_optimize.sh` 现在也调用 `vpnmax_lock system`（README 早就这么写但代码没做），
+  退出（含 `reboot` 前）清理锁文件。
+- **收窄 pkill**（`lib/argo.sh`）：`ensure_argo_extra_applied` 只杀
+  `cloudflared.*tunnel.*--url`，不再 `pkill -x cloudflared`；keepalive 的 `refresh_sub`
+  改回「前后 PID 差集只杀本次新拉起的 `bash /usr/bin/sb`」，不误伤手动 sb 面板。
+- **drop-in 单写者**（`lib/common.sh:vpnmax_systemd_dropin_set`）：
+  hardening 与 legacy-env 两个调用方按键合并写 `99-vpnmax.conf`，不互相覆盖
+  `LimitNOFILE` / `Environment`；`VPNMAX_SYSTEMD_DIR` 可测试覆盖。
+
+### CI / 文档 / 测试
+
+- `build-bbrv3.yml`：`concurrency.cancel-in-progress` 改 **false**（1.5h 内核构建不再被
+  新触发中途取消）；`finger_banner` curl 加 `--connect-timeout 10 --max-time 20`。
+- README / SKILL.md：修正过期内容（旧 `SB_SHA256`、`SB_PATCH_MARKER` 可信白名单、
+  「仅 --force 改出口」、内核「只告警不阻断」、「日志不留 token」等）。
+- `lib/subscription.sh` 删除「回环绑定」误导注释；`tools/check-lib-integrity.py` 输出改 R1–R7c。
+- 新增 bats 回归 3 条（入口信任锚一致、白名单拒 http/越界、drop-in 按键合并不覆盖），
+  测试总数 32 → **35**。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `python tools/check-lib-integrity.py` | R1–R7c 全过（17 shell / 5 入口） |
+| `shellcheck -x --severity=warning`（CI 同口径） | rc=0 |
+| `LC_ALL=C.UTF-8 bats tests/` | **35/35** 通过 |
+| `bash -n vendor/sb.sh` | 通过 |
+
+> 迁移提示：本提交之前的 Release（含正在构建的 7.4 标签）没有 `SHA256SUMS`。
+> 要么等下一个由新工作流构建的版本，要么显式 `VPNMAX_ALLOW_UNVERIFIED_KERNEL=1`
+> 重试并在清单中留痕；下一次内核版本的自发布将自动带 `SHA256SUMS`。
+
 ## 2026-11-17 — HY2 连不上的根因：订阅里写死 `insecure=0`，而证书是自签且无 SAN
 
 **现象**：YDL 上 HY2 节点在客户端里连不上；TUIC 正常。

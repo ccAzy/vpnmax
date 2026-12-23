@@ -26,21 +26,61 @@ SCRIPT_DIR="$VPNMAX_SCRIPT_DIR"
 # 单文件模式：**每次都取最新 boot.sh**（只有几 KB）——再由它按版本戳决定要不要重拉模块。
 #   旧写法只在 boot.sh 缺失时才下载 → 缓存一旦落地就冻结，lib 修复永远到不了线上（09-23 连踩两次）。
 VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
+# 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
+# 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
+# tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
+VPNMAX_BOOT_SHA256="9810809ee309ab6e013c63bbee607d7994ea466a24617a1a32eb448fecc8d606"
+# 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
+vpnmax_boot_base_allowed() {
+    local b="${1:-}"
+    b="${b%/}"
+    case "$b" in *..* | *[[:space:]]*) return 1 ;; esac
+    [[ "$b" =~ ^https://raw\.githubusercontent\.com/ccAzy/vpnmax/[A-Za-z0-9._-]+$ ]] && return 0
+    [[ "$b" =~ ^https://cdn\.jsdelivr\.net/gh/ccAzy/vpnmax@[A-Za-z0-9._-]+$ ]] && return 0
+    return 1
+}
+# 下载 boot.sh → 用入口内嵌的期望哈希校验 → 通过后才落盘。失败返回非 0。
+vpnmax_fetch_boot() {
+    local base tmp got
+    for base in "${VPNMAX_RAW:-https://raw.githubusercontent.com/ccAzy/vpnmax/main}" "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main"; do
+        if ! vpnmax_boot_base_allowed "$base"; then
+            printf '[x] vpnmax: 引导源不在白名单（%s），已拒绝
+' "$base" >&2
+            continue
+        fi
+        tmp=$(mktemp "$VPNMAX_LIB_HOME/boot.sh.vpnmax.XXXXXX" 2>/dev/null) || return 1
+        if curl -fsSL --connect-timeout 5 --max-time 20 "${base%/}/lib/boot.sh" -o "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+            got=$(sed 's/^BOOT_SHA256=".*"/BOOT_SHA256=""/' "$tmp" 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}' || true)
+            if [ "$got" = "$VPNMAX_BOOT_SHA256" ]; then
+                mv -f "$tmp" "$VPNMAX_LIB_HOME/boot.sh"
+                return 0
+            fi
+            printf '[x] vpnmax: boot.sh 哈希校验失败（期望 %s 实得 %s），拒绝执行
+' "${VPNMAX_BOOT_SHA256:0:12}" "${got:-空}" >&2
+        fi
+        rm -f "$tmp" 2>/dev/null || true
+    done
+    return 1
+}
 if [ -r "$VPNMAX_SCRIPT_DIR/lib/boot.sh" ]; then
     . "$VPNMAX_SCRIPT_DIR/lib/boot.sh"
 else
     mkdir -p "$VPNMAX_LIB_HOME" 2>/dev/null || true
-    _boot_new="$VPNMAX_LIB_HOME/boot.sh.$$"
-    if curl -fsSL --connect-timeout 5 --max-time 20 \
-        "${VPNMAX_RAW:-https://raw.githubusercontent.com/ccAzy/vpnmax/main}/lib/boot.sh" -o "$_boot_new" 2>/dev/null && [ -s "$_boot_new" ]; then
-        mv -f "$_boot_new" "$VPNMAX_LIB_HOME/boot.sh"
-    else
-        rm -f "$_boot_new" 2>/dev/null || true
-    fi
-    . "$VPNMAX_LIB_HOME/boot.sh" 2>/dev/null || {
-        printf '[x] vpnmax: 无法获取引导脚本（检查网络，或改用 git clone 后运行）\n' >&2
+    vpnmax_fetch_boot || {
+        printf '[x] vpnmax: 无法获取可信引导脚本（检查网络，或改用 git clone 后运行）
+' >&2
         exit 1
     }
+    . "$VPNMAX_LIB_HOME/boot.sh" 2>/dev/null || {
+        printf '[x] vpnmax: 引导脚本加载失败
+' >&2
+        exit 1
+    }
+fi
+if [ "${BOOT_SHA256:-}" != "$VPNMAX_BOOT_SHA256" ]; then
+    printf '[x] vpnmax: 引导脚本哈希与入口信任锚不一致，拒绝继续
+' >&2
+    exit 1
 fi
 vpnmax_load "$VPNMAX_MODULES_ALL" || {
     printf '[✗] vpnmax: 无法加载 lib（网络或仓库不可达）\n' >&2

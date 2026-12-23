@@ -45,12 +45,12 @@ SEC
     local applied=false svc
     for svc in sing-box sb xr; do
         if [ -f "/etc/systemd/system/${svc}.service" ]; then
-            mkdir -p "/etc/systemd/system/${svc}.service.d" 2>/dev/null || continue
-            atomic_write "/etc/systemd/system/${svc}.service.d/99-vpnmax.conf" <<'LIMIT'
-[Service]
-LimitNOFILE=1048576
-LIMIT
-            applied=true
+            # 按键合并写 99-vpnmax.conf（不覆盖 ENABLE_DEPRECATED 等其他键）
+            if vpnmax_systemd_dropin_set "$svc" LimitNOFILE 1048576; then
+                applied=true
+            else
+                warn "写入 ${svc} 的 LimitNOFILE drop-in 失败"
+            fi
         fi
     done
     if $applied; then

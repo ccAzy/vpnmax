@@ -31,16 +31,26 @@ VPNMAX_VENDOR_FILES="sb.sh"
 # lib 版本戳：**每次改动 lib/ 就把它改掉**。服务器靠它判断要不要重拉已缓存的模块——
 # 旧逻辑只补缺失文件，缓存一旦落地就冻结，lib 的修复永远到不了线上（2026-09-23 连踩两次）。
 # 联动门禁见 tools/check-lib-integrity.py R7b（格式 + BOOT 自哈希 + 双哈希一致性）。
-VPNMAX_LIB_REV="2026-09-23.42"
+VPNMAX_LIB_REV="2026-12-23.1"
 
 # boot.sh 自哈希（归一化自哈希：把下一行的值置空后对本文件取 sha256）。
 # **每次改动 lib/boot.sh 都必须重算本常量**，否则 R7b 门禁失败拒绝安装。
 # 重算：sed 's/^BOOT_SHA256=".*"/BOOT_SHA256=""/' lib/boot.sh | sha256sum
-BOOT_SHA256="d7a597867d8bdb4b87aef8e023901ad167518549896a99bae0cc3fe028b24f26"
+# shellcheck disable=SC2034 # 供入口脚本在 source 之后比对（入口自己也有同值 VPNMAX_BOOT_SHA256）
+BOOT_SHA256="9810809ee309ab6e013c63bbee607d7994ea466a24617a1a32eb448fecc8d606"
 
-# 远端源 allowlist（供应链 RCE 防线：VPNMAX_RAW 只能是自家源）。
-# vpnmax_fetch / 各入口自举下载前必经 vpnmax_raw_allowed()，命中失败即 fail-closed 中止。
-VPNMAX_RAW_ALLOW="raw.githubusercontent.com/ccAzy/vpnmax cdn.jsdelivr.net/gh/ccAzy/vpnmax"
+# 远端源 allowlist（供应链 RCE 防线：VPNMAX_RAW 只能是自家 https 源）。
+# 入口脚本在加载本文件之前就有独立的内联校验（不能依赖本文件，否则攻击者
+# 可先替换 boot.sh 本身）；本函数负责 boot.sh 加载之后的模块/vendor 下载。
+# 禁止 http 明文、禁止 ..、禁止前缀拼接（必须是自家仓库的精确分支/标签形态）。
+vpnmax_url_allowed() {
+    local u="${1:-}"
+    u="${u%/}"
+    case "$u" in *..* | *[[:space:]]*) return 1 ;; esac
+    [[ "$u" =~ ^https://raw\.githubusercontent\.com/ccAzy/vpnmax/[A-Za-z0-9._-]+$ ]] && return 0
+    [[ "$u" =~ ^https://cdn\.jsdelivr\.net/gh/ccAzy/vpnmax@[A-Za-z0-9._-]+$ ]] && return 0
+    return 1
+}
 
 # 打印可用的 lib 源目录（以 common.sh 为存在标志）
 vpnmax_lib_src() {
@@ -57,30 +67,11 @@ vpnmax_lib_src() {
 # VPNMAX_RAW 必须命中自家 allowlist，否则拒绝下载（防 VPNMAX_RAW=https://evil/ 投毒）。
 # fail-closed：未知 host 直接返回 1，调用方必须中止，绝不带着可疑源继续跑。
 vpnmax_raw_allowed() {
-    local raw="${VPNMAX_RAW:-}" allow
-    for allow in $VPNMAX_RAW_ALLOW; do
-        # 前缀匹配：锁死 host + 仓库路径（如 evil 换自家 raw 下的别的仓库也过不去）
-        case "$raw" in "https://$allow"* | "http://$allow"*) return 0 ;; esac
-    done
+    if vpnmax_url_allowed "${VPNMAX_RAW:-}"; then
+        return 0
+    fi
     printf '[x] VPNMAX_RAW 源不在白名单（%s），拒绝下载\n' "${VPNMAX_RAW:-}" >&2
     return 1
-}
-
-# 校验一份 boot.sh 文本是否与 BOOT_SHA256 相符（归一化：值字段置空后取哈希）。
-# 用法: vpnmax_verify_boot <文件>；入口自举下载后必调，失败即 fail-closed。
-vpnmax_verify_boot() {
-    local f="$1" got
-    [ -s "$f" ] || return 1
-    [ -n "${BOOT_SHA256:-}" ] || {
-        printf '[x] BOOT_SHA256 为空（boot.sh 未重算自哈希），拒绝信任\n' >&2
-        return 1
-    }
-    got=$(sed 's/^BOOT_SHA256=".*"/BOOT_SHA256=""/' "$f" 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}' || true)
-    if [ "$got" != "$BOOT_SHA256" ]; then
-        printf '[x] boot.sh 自哈希校验失败（期望 %s 实得 %s），拒绝加载\n' "${BOOT_SHA256:0:12}" "${got:-空}" >&2
-        return 1
-    fi
-    return 0
 }
 
 # 取一个远端文件；失败返回 1。超时刻意取小：这是首次运行的前置步骤，
@@ -88,21 +79,10 @@ vpnmax_verify_boot() {
 # 多源回落：raw.githubusercontent.com 在国内常被重置/超时（实测 87s 不返回），
 # 依次再试 allowlist 里的镜像。两个地址都在白名单内，不引入新的信任方。
 vpnmax_fetch() { # <远端相对路径> <落到本地路径> <max-time>
-    local rel="$1" out="$2" max="${3:-30}" base tmp _hb _ok allow
+    local rel="$1" out="$2" max="${3:-30}" base tmp
     vpnmax_raw_allowed || return 1
     for base in "$VPNMAX_RAW" "https://cdn.jsdelivr.net/gh/ccAzy/vpnmax@main"; do
-        # 白名单按「前缀」匹配：条目是 host/path，镜像实际 URL 还带 @ref，
-        # 不能用整串相等（写成 *" $base "* 会永远匹配不上）。
-        _hb="${base#https://}"
-        _ok=0
-        for allow in $VPNMAX_RAW_ALLOW; do
-            case "$_hb" in "$allow"*)
-                _ok=1
-                break
-                ;;
-            esac
-        done
-        [ "$_ok" = 1 ] || continue
+        vpnmax_url_allowed "$base" || continue
         tmp=$(mktemp "${out}.vpnmax.XXXXXX" 2>/dev/null) || return 1
         if curl -fsSL --connect-timeout 5 --max-time "$max" "$base/$rel" -o "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
             mv -f "$tmp" "$out" && return 0
