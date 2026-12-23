@@ -259,3 +259,19 @@ EOF
   grep -q '^Environment=ENABLE_DEPRECATED_LEGACY_DOMAIN_STRATEGY_OPTIONS=true$' "$d/sing-box.service.d/99-vpnmax.conf"
   rm -rf "$d"
 }
+
+@test "模块哈希链：固定表覆盖 lib/vendor 且拒绝被篡改的缓存文件" {
+  run bash -c '
+    source lib/boot.sh
+    vpnmax_verify_module lib/common.sh lib/common.sh || exit 1
+    vpnmax_verify_module lib/optimize.sh lib/optimize.sh || exit 1
+    vpnmax_verify_module vendor/sb.sh vendor/sb.sh || exit 1
+    bad=$(mktemp)
+    printf "# tampered\n" >"$bad"
+    if vpnmax_verify_module lib/common.sh "$bad"; then rm -f "$bad"; exit 1; fi
+    rm -f "$bad"
+    if vpnmax_verify_module lib/not-pinned.sh lib/common.sh; then exit 1; fi
+    exit 0
+  '
+  [ "$status" -eq 0 ]
+}

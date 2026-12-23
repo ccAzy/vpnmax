@@ -297,6 +297,12 @@ bash tools/run-tests.sh              # 全跑
 bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
 ```
 
+> 改过 `lib/` 或 `vendor/` 之后，先运行 `python3 tools/update-boot-hashes.py`：
+> 它会重算 `lib/boot.sh` 的 `VPNMAX_MODULE_SHA256`（全部模块+vendor 文件哈希）与
+> `BOOT_SHA256`，并把信任锚同步进 5 个入口脚本；同时记得 bump `VPNMAX_LIB_REV`。
+> 门禁 R7d 会拒绝「模块内容与固定表不一致」的提交。单文件模式信任链为：
+> 入口 `VPNMAX_BOOT_SHA256` → `boot.sh` → `VPNMAX_MODULE_SHA256` → 实际文件。
+
 > **Windows/MSYS 注意**：默认 locale 不是 UTF-8，直接 `bats tests/` 会把中文测试名编坏，报 `bats: unknown test name` 并且只执行 4/30（CI 是 Ubuntu，所以从 CI 看不出来）。`tools/run-tests.sh` 会自动挑一个可用 UTF-8 locale；手动跑时用 `LC_ALL=C.UTF-8 bats tests/`。
 
 仓库级约定（高风险/禁改目录、提交与推送规则）见 [AGENTS.md](AGENTS.md)。

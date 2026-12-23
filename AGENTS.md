@@ -13,6 +13,10 @@ bash tools/run-tests.sh              # bats + shellcheck + lib 完整性
 bash tools/run-tests.sh --tests-only # 只跑单元测试（秒级）
 ```
 
+改过 `lib/` 或 `vendor/` 后先跑 `python3 tools/update-boot-hashes.py`（重算
+`VPNMAX_MODULE_SHA256` / `BOOT_SHA256` / 5 个入口的 `VPNMAX_BOOT_SHA256`），并 bump
+`VPNMAX_LIB_REV`；R7c/R7d 门禁会卡不一致。
+
 分项命令（排查单点时用）：
 
 | 检查 | 命令 |

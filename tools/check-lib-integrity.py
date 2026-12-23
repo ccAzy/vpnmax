@@ -198,6 +198,42 @@ if mh and mh.group(1) and entry_boot_hashes:
             "R7c 入口引导信任锚与 lib/boot.sh BOOT_SHA256 不一致: " + ", ".join(stale)
         )
 
+# R7d：boot.sh 内的模块哈希表（VPNMAX_MODULE_SHA256）必须覆盖全部 lib 模块 + vendor 文件，
+# 且每个摘要等于实际文件（信任链：入口锚 → BOOT_SHA256 → 本表 → 模块/vendor 内容）。
+# 改 lib 或 vendor 后运行 `python3 tools/update-boot-hashes.py` 同步三处并 bump REV。
+def _boot_var(name):
+    mm = re.search(rf'^{name}="([^"]*)"', _boot, re.M)
+    return mm.group(1).split() if mm else []
+
+
+mmap = re.search(r'^VPNMAX_MODULE_SHA256="\n(.*?)\n"', _boot, re.M | re.S)
+pinned = {}
+if not mmap:
+    violations.append("R7d lib/boot.sh 缺少 VPNMAX_MODULE_SHA256 固定表")
+else:
+    for ln in mmap.group(1).splitlines():
+        parts = ln.split()
+        if len(parts) == 2:
+            pinned[parts[0]] = parts[1]
+expected_mods = (
+    [f"lib/{m}.sh" for m in _boot_var("VPNMAX_MODULES_ALL")]
+    + [f"lib/{m}.sh" for m in _boot_var("VPNMAX_MODULES_VERIFY")]
+    + [f"vendor/{v}" for v in _boot_var("VPNMAX_VENDOR_FILES")]
+)
+if mmap:
+    missing_pins = [p for p in expected_mods if p not in pinned]
+    extra_pins = [p for p in pinned if p not in expected_mods]
+    if missing_pins:
+        violations.append("R7d VPNMAX_MODULE_SHA256 缺少: " + ", ".join(missing_pins))
+    if extra_pins:
+        violations.append("R7d VPNMAX_MODULE_SHA256 多余: " + ", ".join(extra_pins))
+    for _rel, _want in pinned.items():
+        _f = ROOT / _rel
+        if not _f.is_file():
+            violations.append(f"R7d 被 pin 文件不存在: {_rel}")
+        elif hashlib.sha256(_f.read_bytes()).hexdigest() != _want:
+            violations.append(f"R7d {_rel} 实际 SHA256 与 VPNMAX_MODULE_SHA256 不一致")
+
 # ── 报告（不判失败）：入口脚本里出现、但 lib/本文件都没有定义的标识符 ──
 defined = set()
 for src in list((ROOT / "lib").rglob("*.sh")):
@@ -250,7 +286,7 @@ for e in ENTRIES:
                 continue
             notes.append(f"  {e}:{i + 1} {n}")
 
-print(f"[OK] R1-R7c 全部通过：{len(shells)} 个 shell 文件，{len(ENTRIES)} 个入口脚本")
+print(f"[OK] R1-R7d 全部通过：{len(shells)} 个 shell 文件，{len(ENTRIES)} 个入口脚本")
 if notes:
     print(f"\n参考（可能的外部命令调用，未判失败，{len(notes)} 项）：")
     print("\n".join(notes[:15]))

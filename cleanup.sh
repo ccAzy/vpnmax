@@ -29,7 +29,7 @@ VPNMAX_LIB_HOME="${VPNMAX_LIB_HOME:-/usr/local/lib/vpnmax}"
 # 自举信任锚：内嵌期望的 boot.sh 归一化哈希（与 lib/boot.sh 的 BOOT_SHA256 同值）。
 # 必须用本文件里的常量校验，而不是下载文件自带的 BOOT_SHA256（那等于让下载物自证清白）。
 # tools/check-lib-integrity.py R7c 强制 5 个入口与本锚一致。
-VPNMAX_BOOT_SHA256="9810809ee309ab6e013c63bbee607d7994ea466a24617a1a32eb448fecc8d606"
+VPNMAX_BOOT_SHA256="3a879abd4c62cf9b50019a6083593dde12c83f6661535cb33a17fe4b24b7dc23"
 # 严格 https 白名单 + 精确路径：禁止 http 明文、.. 穿越、前缀拼接。
 vpnmax_boot_base_allowed() {
     local b="${1:-}"

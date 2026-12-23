@@ -16,6 +16,16 @@
 - `tools/check-lib-integrity.py` 新增 **R7c**：强制 5 个入口的信任锚与 `lib/boot.sh`
   的 `BOOT_SHA256` 一致（改 boot 必同步重算）；`VPNMAX_LIB_REV` bump 到 `2026-12-23.1`。
 
+随后补上链条最后一环（同日，`VPNMAX_LIB_REV` → `2026-12-23.2`）：
+
+- `lib/boot.sh` 内置 `VPNMAX_MODULE_SHA256`（全部 `lib/*.sh`、`lib/verify/*.sh` 与
+  `vendor/sb.sh` 的 SHA256）；boot/refresh 下载后逐个核对，`vpnmax_load` 在 source 缓存模块前再核对，
+  缺失 pin / 摘要不符 fail-closed；仓库模式（开发）跳过。
+- 新增 `tools/update-boot-hashes.py`：改 lib/vendor 后一条命令重算模块表、`BOOT_SHA256` 与
+  5 个入口的 `VPNMAX_BOOT_SHA256`（幂等）；`check-lib-integrity.py` 新增 **R7d** 校验固定表
+  与文件实际哈希一致。信任链变为：入口锚 → `BOOT_SHA256` → 模块表 → 实际文件。
+- 新增 bats 回归 1 条（module 哈希链拒绝篡改/未 pin），总数 35 → **36**。
+
 ### P0-2 内核 .deb 校验和从「尽力而为」改为硬门禁
 
 - `.github/workflows/build-bbrv3.yml`：每个标签发布前生成 `SHA256SUMS`（该标签全部
@@ -63,7 +73,7 @@
   新触发中途取消）；`finger_banner` curl 加 `--connect-timeout 10 --max-time 20`。
 - README / SKILL.md：修正过期内容（旧 `SB_SHA256`、`SB_PATCH_MARKER` 可信白名单、
   「仅 --force 改出口」、内核「只告警不阻断」、「日志不留 token」等）。
-- `lib/subscription.sh` 删除「回环绑定」误导注释；`tools/check-lib-integrity.py` 输出改 R1–R7c。
+- `lib/subscription.sh` 删除「回环绑定」误导注释；`tools/check-lib-integrity.py` 输出改 R1–R7d。
 - 新增 bats 回归 3 条（入口信任锚一致、白名单拒 http/越界、drop-in 按键合并不覆盖），
   测试总数 32 → **35**。
 
@@ -71,9 +81,9 @@
 
 | 项 | 结果 |
 |---|---|
-| `python tools/check-lib-integrity.py` | R1–R7c 全过（17 shell / 5 入口） |
+| `python tools/check-lib-integrity.py` | R1–R7d 全过（17 shell / 5 入口） |
 | `shellcheck -x --severity=warning`（CI 同口径） | rc=0 |
-| `LC_ALL=C.UTF-8 bats tests/` | **35/35** 通过 |
+| `LC_ALL=C.UTF-8 bats tests/` | **36/36** 通过 |
 | `bash -n vendor/sb.sh` | 通过 |
 
 > 迁移提示：本提交之前的 Release（含正在构建的 7.4 标签）没有 `SHA256SUMS`。
